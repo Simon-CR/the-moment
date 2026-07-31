@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Print Gateway (proof of concept — not yet wired to a listener)
+
+- Push-to-printer support (`printer_upload.go`). The Moment could previously only read from printers; it can now send a file to one. PrusaLink uses `PUT /api/v1/files/{storage}/{path}` with the body as raw G-code, Moonraker uses a multipart `POST /server/files/upload`
+- Storage selection for PrusaLink mirrors PrusaSlicer's rule — first medium that is writable and has free space — and names the rejected media when none qualifies, since "no suitable storage" alone usually means a write-protected USB stick
+- Slicer-facing message formatting (`gateway_message.go`). A refusal is displayed by PrusaSlicer inside an HTML renderer, so message text is escaped and length-capped. Measured against PrusaSlicer 2.9.6: an unescaped `<` silently discards the remainder of the message, and anything past roughly 1000 characters is cut without notice
+- `Print-After-Upload` is omitted rather than sent as false for PrusaLink, because PrusaLink treats any non-empty value as true. Sending `?0` would start a print that was deliberately held back
+
 #### Moonraker / Klipper Support
 
 - New printer type `moonraker` — Klipper printers are now first-class alongside PrusaLink and OctoPrint
