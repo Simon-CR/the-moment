@@ -123,6 +123,66 @@ const ConfigKeyBambuDebug = "bambu_debug"
 // including a typo or an unreadable database, leaves writing off.
 const ConfigKeyMoonrakerLogOnly = "moonraker_log_only"
 
+// Print gateway config keys.
+//
+// The gateway lets a slicer send a job to The Moment instead of straight to the
+// printer, so filament sufficiency is checked BEFORE the machine commits rather
+// than reported once it is already heating.
+//
+// It is strictly opt-in. Witness mode — the historical passive behaviour — stays
+// the default and a fully supported configuration, not a degraded fallback: as a
+// gateway, The Moment being down means you cannot print through it, which is not
+// a trade every install should be made to accept. When disabled the listener is
+// never created, so the mode is enforced by the socket not existing rather than
+// by a flag checked per request.
+const (
+	// ConfigKeyGatewayEnabled turns the gateway listener on. Anything other than
+	// an explicit "true" leaves it off, so a typo or unreadable database keeps
+	// the passive behaviour rather than silently putting The Moment in the path
+	// of every print.
+	ConfigKeyGatewayEnabled = "gateway_enabled"
+
+	// ConfigKeyGatewayPort is the gateway's own listen port, deliberately not
+	// the main web port: The Moment already serves GET /api/version with its own
+	// payload for the OctoPrint plugin, and a slicer needs that path to return
+	// an OctoPrint-shaped response instead. Separate listeners keep both honest.
+	ConfigKeyGatewayPort = "gateway_port"
+
+	// ConfigKeyGatewaySpoolProblemMode decides what happens when a job is
+	// refused for a reason the user can fix on the spot — no spool assigned, the
+	// wrong material, or not enough left.
+	//
+	//	"reject" (default) — bounce it back and forget it
+	//	"hold"             — bounce it back but keep it briefly in memory so the
+	//	                     spool can be corrected in The Moment and the job
+	//	                     released without re-slicing
+	//
+	// Any other failure (unparseable file, unknown printer, printer offline) is
+	// always rejected outright regardless of this setting.
+	ConfigKeyGatewaySpoolProblemMode = "gateway_spool_problem_mode"
+
+	// ConfigKeyGatewayHoldTTLMinutes bounds how long a held job survives.
+	//
+	// A held job lives in memory only and is dropped on restart. The Moment is
+	// not a G-code repository: a file it accepts is processed and released, and
+	// a hold is a short-lived decision point, not storage.
+	ConfigKeyGatewayHoldTTLMinutes = "gateway_hold_ttl_minutes"
+)
+
+// Values for ConfigKeyGatewaySpoolProblemMode.
+const (
+	GatewaySpoolProblemReject = "reject"
+	GatewaySpoolProblemHold   = "hold"
+)
+
+// DefaultGatewayPort is separate from DefaultWebPort so enabling the gateway
+// never disturbs the main interface.
+const DefaultGatewayPort = "5001"
+
+// DefaultGatewayHoldTTLMinutes is long enough to walk to another screen and fix
+// a spool, short enough that a forgotten job does not linger.
+const DefaultGatewayHoldTTLMinutes = 10
+
 // Backup config keys
 const (
 	ConfigKeyLastBackupTime = "last_backup_time"
