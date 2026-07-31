@@ -26,6 +26,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // GcodeUploader is implemented by every printer client a file can be pushed to.
@@ -43,6 +44,7 @@ type GcodeUploader interface {
 var (
 	_ GcodeUploader = (*PrusaLinkClient)(nil)
 	_ GcodeUploader = (*MoonrakerClient)(nil)
+	_ GcodeUploader = (*MoonrakerUploader)(nil)
 )
 
 // ─── PrusaLink ───────────────────────────────────────────────────────────────
@@ -184,8 +186,40 @@ func escapePathElements(path string) string {
 
 // ─── Moonraker ───────────────────────────────────────────────────────────────
 
+// MoonrakerUploader pushes files to Moonraker over plain HTTP.
+//
+// It exists separately from MoonrakerClient because that type opens a
+// WebSocket and starts a reconnecting goroutine the moment it is constructed.
+// Building one per upload would leak a connection and a goroutine for every
+// job sent. Uploading needs neither — it is one HTTP request — so the gateway
+// uses this instead.
+type MoonrakerUploader struct {
+	host       string
+	httpClient *http.Client
+}
+
+// NewMoonrakerUploader builds a stateless uploader. There is nothing to close.
+func NewMoonrakerUploader(host string) *MoonrakerUploader {
+	return &MoonrakerUploader{
+		host: normalizeMoonrakerHost(host),
+		// Generous next to the default client: a 44 MB job over a slow link
+		// takes appreciably longer than a status query.
+		httpClient: &http.Client{Timeout: 5 * time.Minute},
+	}
+}
+
 // UploadGcode stores a file in Moonraker's gcodes root.
+func (u *MoonrakerUploader) UploadGcode(filename string, content []byte, startPrint bool) error {
+	return uploadToMoonraker(u.httpClient, u.host, filename, content, startPrint)
+}
+
+// UploadGcode stores a file in Moonraker's gcodes root using an existing
+// client's connection settings.
 func (c *MoonrakerClient) UploadGcode(filename string, content []byte, startPrint bool) error {
+	return uploadToMoonraker(c.httpClient, c.host, filename, content, startPrint)
+}
+
+func uploadToMoonraker(httpClient *http.Client, host, filename string, content []byte, startPrint bool) error {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
@@ -223,13 +257,13 @@ func (c *MoonrakerClient) UploadGcode(filename string, content []byte, startPrin
 	}
 
 	req, err := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("http://%s/server/files/upload", c.host), &body)
+		fmt.Sprintf("http://%s/server/files/upload", host), &body)
 	if err != nil {
 		return fmt.Errorf("failed to create upload request: %w", err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to upload to Moonraker: %w", err)
 	}

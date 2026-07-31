@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-#### Print Gateway (proof of concept — not yet wired to a listener)
+#### Print Gateway (proof of concept)
+
+- Opt-in OctoPrint-compatible listener (`gateway.go`). A slicer can send a job to The Moment instead of straight to the printer, so filament is checked **before** the machine commits rather than reported once it is already heating. Slicers already ship an OctoPrint host type, so the workflow is unchanged — still "Send to printer"
+- **Off by default.** Witness mode — the existing passive behaviour — remains a fully supported configuration. When disabled the listener is never created, so the mode is enforced by the socket not existing rather than by a flag checked per request
+- Runs on its own port, since The Moment already answers `GET /api/version` with its own payload for the OctoPrint plugin
+- **Routing by API key**: each printer gets a derived key that both selects the target and authenticates, so one listener serves any number of printers. Keys are an HMAC of the printer ID, needing no schema change, and clearing the secret rotates them all
+- Checks filament **quantity** and **material** against the spool assigned to the target printer. Material comes from the slicer's `filament_type`, the one identity field present in every file format including binary G-code
+- `gateway_spool_problem_mode` — either bounce every failure back, or hold spool problems briefly so the assignment can be corrected in The Moment and the job released without re-slicing. Held jobs live in memory with a TTL and do not survive a restart: The Moment processes a file and lets go of it rather than becoming a G-code repository
 
 - Push-to-printer support (`printer_upload.go`). The Moment could previously only read from printers; it can now send a file to one. PrusaLink uses `PUT /api/v1/files/{storage}/{path}` with the body as raw G-code, Moonraker uses a multipart `POST /server/files/upload`
 - Storage selection for PrusaLink mirrors PrusaSlicer's rule — first medium that is writable and has free space — and names the rejected media when none qualifies, since "no suitable storage" alone usually means a write-protected USB stick
