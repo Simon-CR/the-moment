@@ -237,15 +237,57 @@ func parseGatewayUpload(r *http.Request) (*GatewayJob, error) {
 	// Filament figures come from the file's own metadata. The parser is a method
 	// on PrusaLinkClient for historical reasons but reads slicer comments, not
 	// anything PrusaLink-specific, and works on binary G-code too.
-	usage, err := (&PrusaLinkClient{}).ParseGcodeFilamentUsage(job.Content)
+	//
+	// It is given a window rather than the whole file. See gcodeMetadataWindow:
+	// on a real 44 MB job this is the difference between 4.5 seconds and a few
+	// milliseconds, and the slicer is blocked on this request the whole time.
+	window := gcodeMetadataWindow(job.Content)
+	usage, err := (&PrusaLinkClient{}).ParseGcodeFilamentUsage(window)
 	if err == nil {
 		job.RequiredByTool = usage
 	}
-	if match := filamentTypeRe.FindSubmatch(job.Content); len(match) >= 2 {
+	if match := filamentTypeRe.FindSubmatch(window); len(match) >= 2 {
 		job.Material = string(match[1])
 	}
 
 	return job, nil
+}
+
+// Window sizes for metadata extraction. Both are far larger than needed, since
+// the cost of being generous is a few milliseconds and the cost of being tight
+// is silently reading zero required filament — which looks exactly like "plenty
+// left" and would wave through the job this whole feature exists to stop.
+const (
+	// gcodeHeadWindow covers headers written at the top of the file.
+	// OrcaSlicer's HEADER_BLOCK carries filament_density at byte 107; binary
+	// G-code puts its metadata block near the start too.
+	gcodeHeadWindow = 256 << 10
+
+	// gcodeTailWindow covers the config dump slicers append at the end.
+	// Measured on a real OrcaSlicer job: every filament field sat within the
+	// last 24 KB. Two megabytes leaves room for many-extruder configs.
+	gcodeTailWindow = 2 << 20
+)
+
+// gcodeMetadataWindow returns just the parts of a G-code file that carry
+// metadata, so a large job is not copied and scanned in full.
+//
+// Slicers put their metadata at the two ends: a header block at the top and a
+// full configuration dump at the bottom. The middle is extrusion moves, which
+// hold nothing of interest here but are almost the entire file — 44 MB of a
+// 44.4 MB job in the case this was measured against.
+//
+// The two pieces are joined with a newline so a pattern cannot accidentally
+// match across the seam.
+func gcodeMetadataWindow(content []byte) []byte {
+	if len(content) <= gcodeHeadWindow+gcodeTailWindow {
+		return content
+	}
+
+	window := make([]byte, 0, gcodeHeadWindow+gcodeTailWindow+1)
+	window = append(window, content[:gcodeHeadWindow]...)
+	window = append(window, '\n')
+	return append(window, content[len(content)-gcodeTailWindow:]...)
 }
 
 // sanitiseUploadName strips any directory component a slicer may include, so a
