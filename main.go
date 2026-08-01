@@ -212,9 +212,34 @@ func main() {
 			}
 		}()
 
+		// Start the print gateway, if it is switched on.
+		//
+		// NewGatewayServer returns nil when disabled, which is the default, and
+		// every method on a nil *GatewayServer is a no-op. So witness mode —
+		// the passive behaviour The Moment has always had — costs nothing here
+		// and cannot be enabled by accident: no listener is created at all.
+		//
+		// A failure to bind is logged rather than fatal. The gateway is an
+		// optional extra; a port clash on it must not take down the main
+		// interface and stop every printer being monitored.
+		gateway := NewGatewayServer(bridge)
+		webServer.SetGateway(gateway)
+		go func() {
+			if err := gateway.Start(*host); err != nil {
+				log.Printf("⚠️  Print gateway failed to start: %v", err)
+			}
+		}()
+
 		// Wait for shutdown signal
 		<-sigChan
 		fmt.Println("Shutting down services...")
+
+		// Stop the gateway before anything else: it is the only component that
+		// accepts work from outside, and holding jobs open while the rest of
+		// the system is torn down would let a release act on a half-shut
+		// bridge. Held jobs are dropped, which is the documented behaviour —
+		// they live in memory precisely so a forgotten job never prints later.
+		gateway.Stop()
 	}
 }
 

@@ -45,6 +45,11 @@ type WebServer struct {
 	router         *gin.Engine
 	operationMutex sync.Mutex // Protects add/update/delete printer operations
 	wsHub          *WebSocketHub
+
+	// gateway is the print gateway, or nil when it is switched off — which is
+	// the default. Held-job endpoints report it as unavailable rather than
+	// failing, so the UI can show the feature as off instead of broken.
+	gateway *GatewayServer
 }
 
 // WebSocketHub manages WebSocket connections and broadcasts
@@ -331,6 +336,9 @@ func (ws *WebServer) setupRoutes() {
 
 		// Create NFC filament tag from OpenPrintTag external source
 		api.POST("/nfc/openprinttag-tag", ws.nfcOPTTagCreateHandler)
+
+		// Print gateway: held jobs and per-printer keys
+		ws.registerGatewayRoutes(api)
 	}
 
 	// WebSocket endpoint
