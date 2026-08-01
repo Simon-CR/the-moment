@@ -382,6 +382,83 @@
             </div>
         </div>
 
+        <!-- Print Gateway Section -->
+        <div class="config-section" style="margin-top: 30px;">
+            <h3>🚪 Print Gateway</h3>
+            <div class="help-text">
+                Normally The Moment <strong>watches</strong> your printers and records what they did. The gateway
+                turns that around: your slicer sends the job to The Moment first, filament is checked
+                <strong>before</strong> the printer commits, and only then is it passed on.
+                <br><br>
+                <strong>This is optional and off by default.</strong> Watch-only remains fully supported — while the
+                gateway is off no extra port is opened at all. Bear in mind that once you send prints through it,
+                The Moment being down means you cannot print through it either.
+                <br><br>
+                Files are never kept. A job is checked, passed on, and released.
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="gatewayEnabled">Gateway</label>
+                    <select id="gatewayEnabled">
+                        <option value="false">Off — watch only (default)</option>
+                        <option value="true">On — accept jobs from a slicer</option>
+                    </select>
+                    <small>Takes effect after a restart, since it opens a network port.</small>
+                </div>
+                <div class="form-group">
+                    <label for="gatewayPort">Port</label>
+                    <input type="number" id="gatewayPort" min="1" max="65535" value="5001">
+                    <small>Separate from the web interface port.</small>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="gatewaySpoolProblemMode">When a spool is wrong, short or missing</label>
+                    <select id="gatewaySpoolProblemMode">
+                        <option value="reject">Reject the job — the slicer shows why</option>
+                        <option value="hold">Hold it here so I can fix the spool</option>
+                    </select>
+                    <small>Anything else — an unreadable file, an unreachable printer — is always rejected.</small>
+                </div>
+                <div class="form-group">
+                    <label for="gatewayHoldTTL">Hold for (minutes)</label>
+                    <input type="number" id="gatewayHoldTTL" min="1" max="1440" value="10">
+                    <small>Held jobs are kept in memory only and are lost on restart.</small>
+                </div>
+            </div>
+
+            <div style="margin-top: 20px; text-align: center;">
+                <button class="btn" onclick="saveGatewaySettings()">💾 Save Gateway Settings</button>
+            </div>
+
+            <div id="gatewayKeysWrap" style="margin-top: 24px;">
+                <h4 style="margin-bottom:8px;">Slicer setup</h4>
+                <div class="help-text" style="margin-bottom:12px;">
+                    In PrusaSlicer or OrcaSlicer add a <strong>Physical Printer</strong> with host type
+                    <strong>OctoPrint</strong>. The API key is what tells The Moment which printer the job is for,
+                    so each printer has its own.
+                </div>
+                <div id="gatewayKeys">
+                    <div style="color:var(--text-secondary); font-size:0.9em;">Loading…</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Held Jobs Section -->
+        <div class="config-section" style="margin-top: 30px;" id="heldJobsSection">
+            <h3>⏸️ Jobs Waiting For You</h3>
+            <div class="help-text">
+                Jobs the gateway would not send, kept briefly so you can correct the spool and release them
+                without re-slicing. Releasing re-checks the job first — fixing the spool is the whole point,
+                so it is verified rather than assumed.
+            </div>
+            <div id="heldJobs">
+                <div style="color:var(--text-secondary); font-size:0.9em;">Loading…</div>
+            </div>
+        </div>
+
         <!-- Backup & Restore Section -->
         <div class="config-section" style="margin-top: 30px;">
             <h3>💾 Backup &amp; Restore</h3>

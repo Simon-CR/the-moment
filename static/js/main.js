@@ -119,6 +119,7 @@ function switchSettingsTab(tabName, clickedElement) {
     } else if (tabName === 'advanced') {
         loadAdvancedSettings();
         loadAutoAssignSettings();
+        loadGatewaySettings();
         loadBackupList();
         loadBackupDiskSpace();
         checkRestorePending();

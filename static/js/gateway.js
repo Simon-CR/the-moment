@@ -1,0 +1,229 @@
+// Print gateway settings, per-printer slicer keys, and the jobs it held back.
+//
+// The gateway is off by default and most installs will leave it that way, so
+// nothing here assumes it is running: every panel degrades to a plain "it's off"
+// message rather than an error.
+
+// Config keys, matching constants.go.
+const GATEWAY_KEYS = {
+    enabled: 'gateway_enabled',
+    port: 'gateway_port',
+    mode: 'gateway_spool_problem_mode',
+    ttl: 'gateway_hold_ttl_minutes',
+};
+
+function loadGatewaySettings() {
+    fetch('/api/config')
+        .then(r => r.json())
+        .then(config => {
+            // Defaults here match the Go side so a fresh install shows what it
+            // will actually do, not a blank form.
+            gwSetValue('gatewayEnabled', config[GATEWAY_KEYS.enabled] === 'true' ? 'true' : 'false');
+            gwSetValue('gatewayPort', config[GATEWAY_KEYS.port] || '5001');
+            gwSetValue('gatewaySpoolProblemMode', config[GATEWAY_KEYS.mode] || 'reject');
+            gwSetValue('gatewayHoldTTL', config[GATEWAY_KEYS.ttl] || '10');
+        })
+        .catch(err => console.error('Failed to load gateway settings:', err));
+
+    loadGatewayKeys();
+    loadHeldJobs();
+}
+
+function gwSetValue(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.value = value;
+}
+
+function saveGatewaySettings() {
+    const port = parseInt(document.getElementById('gatewayPort').value, 10);
+    if (!port || port < 1 || port > 65535) {
+        showToast('Port must be between 1 and 65535', 'error');
+        return;
+    }
+
+    const ttl = parseInt(document.getElementById('gatewayHoldTTL').value, 10);
+    if (!ttl || ttl < 1) {
+        showToast('Hold time must be at least 1 minute', 'error');
+        return;
+    }
+
+    const enabled = document.getElementById('gatewayEnabled').value;
+    const payload = {};
+    payload[GATEWAY_KEYS.enabled] = enabled;
+    payload[GATEWAY_KEYS.port] = String(port);
+    payload[GATEWAY_KEYS.mode] = document.getElementById('gatewaySpoolProblemMode').value;
+    payload[GATEWAY_KEYS.ttl] = String(ttl);
+
+    fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    })
+        .then(r => r.json().then(body => ({ ok: r.ok, body })))
+        .then(({ ok, body }) => {
+            if (!ok) {
+                showToast(body.error || 'Could not save gateway settings', 'error');
+                return;
+            }
+            // Say plainly that a restart is needed. Opening or closing a listening
+            // socket is not something to do underneath a running process, and a
+            // setting that appears saved but has not taken effect is worse than
+            // one that tells you why.
+            showToast('Saved — restart The Moment for the gateway change to take effect', 'success');
+            loadGatewayKeys();
+        })
+        .catch(err => showToast('Could not save gateway settings: ' + err, 'error'));
+}
+
+// loadGatewayKeys lists each printer with the key to paste into a slicer.
+function loadGatewayKeys() {
+    const wrap = document.getElementById('gatewayKeys');
+    if (!wrap) return;
+
+    fetch('/api/printers')
+        .then(r => r.json())
+        .then(data => {
+            const printers = (data && data.printers) || {};
+            const ids = Object.keys(printers).filter(id => !printers[id].is_virtual);
+
+            if (ids.length === 0) {
+                wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+                    'No printers configured yet.</div>';
+                return;
+            }
+            // Each key needs its own request; they are derived per printer.
+            Promise.all(ids.map(id =>
+                fetch('/api/printers/' + encodeURIComponent(id) + '/gateway-key')
+                    .then(r => r.ok ? r.json() : null)
+                    .catch(() => null)
+            )).then(results => renderGatewayKeys(wrap, results.filter(Boolean)));
+        })
+        .catch(() => {
+            wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+                'Could not load printer keys.</div>';
+        });
+}
+
+function renderGatewayKeys(wrap, keys) {
+    if (keys.length === 0) {
+        wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+            'No printer keys available.</div>';
+        return;
+    }
+
+    const port = (document.getElementById('gatewayPort') || {}).value || '5001';
+    const host = window.location.hostname + ':' + port;
+
+    let html = '<table style="width:100%; border-collapse:collapse; font-size:0.9em;">' +
+        '<thead><tr>' +
+        '<th style="text-align:left; padding:6px 8px;">Printer</th>' +
+        '<th style="text-align:left; padding:6px 8px;">Hostname to enter</th>' +
+        '<th style="text-align:left; padding:6px 8px;">API key</th>' +
+        '<th></th></tr></thead><tbody>';
+
+    keys.forEach(k => {
+        html += '<tr style="border-top:1px solid var(--surface-border);">' +
+            '<td style="padding:6px 8px;">' + gwEscapeHtml(k.printer_name) + '</td>' +
+            '<td style="padding:6px 8px;"><code>' + gwEscapeHtml(host) + '</code></td>' +
+            '<td style="padding:6px 8px;"><code>' + gwEscapeHtml(k.api_key) + '</code></td>' +
+            '<td style="padding:6px 8px; text-align:right;">' +
+            '<button class="btn btn-secondary" style="padding:2px 10px; font-size:0.85em;" ' +
+            'onclick="copyGatewayKey(\'' + gwEscapeHtml(k.api_key) + '\')">Copy</button>' +
+            '</td></tr>';
+    });
+
+    wrap.innerHTML = html + '</tbody></table>';
+}
+
+function copyGatewayKey(key) {
+    navigator.clipboard.writeText(key)
+        .then(() => showToast('Key copied', 'success'))
+        .catch(() => showToast('Could not copy — select and copy it manually', 'error'));
+}
+
+// loadHeldJobs renders jobs waiting on a spool decision.
+function loadHeldJobs() {
+    const wrap = document.getElementById('heldJobs');
+    if (!wrap) return;
+
+    fetch('/api/gateway/held')
+        .then(r => r.json())
+        .then(jobs => {
+            if (!Array.isArray(jobs) || jobs.length === 0) {
+                wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+                    'Nothing waiting.</div>';
+                return;
+            }
+
+            let html = '';
+            jobs.forEach(job => {
+                const problems = (job.problems || [])
+                    .map(p => '<li>' + gwEscapeHtml(p) + '</li>').join('');
+                html += '<div style="border:1px solid var(--surface-border); border-radius:6px; ' +
+                    'padding:12px 14px; margin-bottom:12px;">' +
+                    '<div style="font-weight:600; margin-bottom:4px;">' + gwEscapeHtml(job.filename) + '</div>' +
+                    '<div style="font-size:0.85em; color:var(--text-secondary); margin-bottom:8px;">' +
+                    gwEscapeHtml(job.material || 'unknown material') + ' · ' +
+                    (job.grams || 0).toFixed(0) + ' g · expires ' +
+                    gwEscapeHtml(formatHeldTime(job.expires_at)) + '</div>' +
+                    '<ul style="margin:0 0 10px 18px; font-size:0.9em;">' + problems + '</ul>' +
+                    '<button class="btn" style="padding:4px 14px; font-size:0.85em;" ' +
+                    'onclick="releaseHeldJob(\'' + gwEscapeHtml(job.id) + '\')">Send it now</button> ' +
+                    '<button class="btn btn-secondary" style="padding:4px 14px; font-size:0.85em;" ' +
+                    'onclick="cancelHeldJob(\'' + gwEscapeHtml(job.id) + '\')">Discard</button>' +
+                    '</div>';
+            });
+            wrap.innerHTML = html;
+        })
+        .catch(() => {
+            wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+                'Could not load held jobs.</div>';
+        });
+}
+
+function formatHeldTime(iso) {
+    if (!iso) return 'soon';
+    const when = new Date(iso);
+    if (isNaN(when.getTime())) return 'soon';
+    return when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function releaseHeldJob(id) {
+    fetch('/api/gateway/held/' + encodeURIComponent(id) + '/release', { method: 'POST' })
+        .then(r => r.json().then(body => ({ ok: r.ok, body })))
+        .then(({ ok, body }) => {
+            if (ok) {
+                showToast('Sent to ' + (body.printer || 'the printer'), 'success');
+            } else if (body.problems) {
+                // Still blocked. The job stays held, so say what is still wrong
+                // rather than a bare failure.
+                showToast(body.problems.join(' '), 'error');
+            } else {
+                showToast(body.error || 'Could not send the job', 'error');
+            }
+            loadHeldJobs();
+        })
+        .catch(err => showToast('Could not send the job: ' + err, 'error'));
+}
+
+function cancelHeldJob(id) {
+    fetch('/api/gateway/held/' + encodeURIComponent(id), { method: 'DELETE' })
+        .then(r => r.json().then(body => ({ ok: r.ok, body })))
+        .then(({ ok, body }) => {
+            showToast(ok ? 'Job discarded' : (body.error || 'Could not discard the job'),
+                ok ? 'success' : 'error');
+            loadHeldJobs();
+        })
+        .catch(err => showToast('Could not discard the job: ' + err, 'error'));
+}
+
+// escapeHtml guards against a filename or spool name containing markup. These
+// strings come from a slicer and from Spoolman, so neither is under our control.
+function gwEscapeHtml(value) {
+    return String(value === undefined || value === null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}

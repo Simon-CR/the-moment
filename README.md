@@ -232,6 +232,63 @@ The exception is `FORCE_MOVE`. It drives the stepper directly, bypassing the kin
 
 ---
 
+## Print Gateway — checking filament *before* the print starts
+
+**Optional. Off by default.**
+
+Normally The Moment watches your printers: it polls them and records what they did. That means it learns what is being printed at the same moment the printer does, so a "not enough filament" warning arrives when the machine is already heating — and only if you happen to be looking at the dashboard.
+
+The gateway turns that around. Your slicer sends the job to The Moment first, filament is checked, and only then is it passed to the printer. If the job cannot run, **the slicer says why**, in its own error dialog, before anything is committed.
+
+<details>
+<summary><strong>Why you might not want this</strong></summary>
+
+Watch-only is a fully supported configuration, not a lesser one. As a gateway, The Moment sits in the path of every print you send through it — if it is down, you cannot print through it. That is a real trade, and it is why this ships off, opens no port until enabled, and never becomes a dependency you did not ask for.
+
+The Moment is also **not** a G-code repository. A job that arrives is parsed, checked, forwarded and released. Nothing is written to disk. The one exception is a job held for a spool decision, which lives in memory with a timeout and is dropped on restart — a job you forgot about must never print days later.
+
+</details>
+
+### What it checks
+
+- **Quantity** — the job's own filament estimate against what is left on the spool assigned to that printer
+- **Material** — the slicer's `filament_type` against the spool's material, catching a PETG job sent to a printer loaded with ABS
+
+Material comparison errs towards allowing the print. A missed mismatch wastes a print; a false refusal blocks a good one with no way to override, while you stand at the slicer wondering why.
+
+### Setup
+
+1. **Settings → Advanced → Print Gateway.** Turn it on, pick a port, and restart The Moment. (A restart is needed because it opens a network port.)
+2. Copy the **API key** shown for the printer you want. Each printer has its own — the key is what tells The Moment where the job is going, so one gateway serves every printer.
+3. In **PrusaSlicer** or **OrcaSlicer**, add a *Physical Printer*:
+
+   | Field | Value |
+   |---|---|
+   | Host Type | `OctoPrint` |
+   | Hostname / IP | `the-moment-host:5001` (your gateway port) |
+   | API Key | the key from step 2 |
+
+4. Slice and **Send to printer** as usual.
+
+Add one physical printer per real printer, each with its own key.
+
+### When a job is refused
+
+The slicer shows the reason verbatim in an error dialog. Which of these you get depends on **Settings → Advanced → When a spool is wrong, short or missing**:
+
+- **Reject** *(default)* — the job bounces back and is forgotten
+- **Hold** — the job waits in **Settings → Advanced → Jobs Waiting For You** so you can fix the spool assignment and release it without re-slicing
+
+Releasing re-runs the checks rather than trusting them. You held the job because something was wrong and have been changing spools since — verifying is the entire point.
+
+Problems you cannot fix by changing a spool — an unreadable file, an unreachable printer — are always rejected outright, whichever mode is set.
+
+### Compatibility
+
+Verified against **PrusaSlicer 2.9.6** and **OrcaSlicer 2.4.2**, with both plain `.gcode` and PrusaSlicer's binary `.bgcode`. Nothing needs installing on the slicer side — both already support OctoPrint as a print host.
+
+---
+
 ## Configuration
 
 All configuration lives in the SQLite database and is managed through the web UI. No config files.
@@ -339,6 +396,23 @@ The Moment exposes a REST API for integration with other tools and the OctoPrint
 | Method | Endpoint | Description |
 |---|---|---|
 | `POST` | `/api/prints` | Receive a print record from the OctoPrint plugin |
+
+### Print Gateway
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/gateway/status` | Whether the gateway is running, and on which port |
+| `GET` | `/api/gateway/held` | Jobs waiting on a spool decision |
+| `POST` | `/api/gateway/held/{id}/release` | Re-check a held job and send it |
+| `DELETE` | `/api/gateway/held/{id}` | Discard a held job |
+| `GET` | `/api/printers/{id}/gateway-key` | The slicer API key for this printer |
+
+The gateway itself listens on its **own port** and speaks OctoPrint, not this API:
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/version` | Connection test — answers as OctoPrint |
+| `POST` | `/api/files/local` | Receive a job from a slicer |
 
 ### NFC, Errors & Locations
 
