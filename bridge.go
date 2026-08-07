@@ -447,6 +447,10 @@ func NewFilamentBridge(config *Config) (*FilamentBridge, error) {
 		return nil, fmt.Errorf("failed to migrate session support: %w", err)
 	}
 
+	if err := bridge.migrateGatewayKeys(); err != nil {
+		return nil, fmt.Errorf("failed to migrate gateway keys: %w", err)
+	}
+
 	if err := bridge.migratePrinterCostSettings(); err != nil {
 		return nil, fmt.Errorf("failed to migrate printer cost settings: %w", err)
 	}
@@ -1131,6 +1135,22 @@ func (b *FilamentBridge) migratePrinterFanMaxRPM() error {
 	// matching the other ALTER-based migrations here.
 	b.db.Exec(`ALTER TABLE printer_configs ADD COLUMN fan_hotend_max_rpm INTEGER DEFAULT 0`)
 	b.db.Exec(`ALTER TABLE printer_configs ADD COLUMN fan_print_max_rpm INTEGER DEFAULT 0`)
+	return nil
+}
+
+// migrateGatewayKeys adds the per-printer gateway API key.
+//
+// Keys used to be derived on demand as an HMAC of the printer ID, which needed
+// no storage but tied a key to a name: renaming a printer silently changed its
+// key and every job from the old slicer profile started being refused, with
+// nothing pointing at the rename as the cause. Storing a key breaks that link.
+//
+// Empty means "not issued yet" - one is generated the first time the key is
+// asked for, so existing printers need no backfill.
+func (b *FilamentBridge) migrateGatewayKeys() error {
+	// Ignored: fails harmlessly when the column already exists, matching the
+	// other ALTER-based migrations here.
+	b.db.Exec(`ALTER TABLE printer_configs ADD COLUMN gateway_key TEXT DEFAULT ''`)
 	return nil
 }
 
@@ -2528,7 +2548,7 @@ func (b *FilamentBridge) SetAutoAssignPreviousSpoolEnabled(enabled bool) error {
 
 // GetAllPrinterConfigs gets all printer configurations
 func (b *FilamentBridge) GetAllPrinterConfigs() (map[string]PrinterConfig, error) {
-	rows, err := b.db.Query("SELECT printer_id, name, model, ip_address, api_key, toolheads, COALESCE(is_virtual, 0), COALESCE(printer_type, 'prusalink'), COALESCE(debug_log, 0), COALESCE(camera_snapshot_url, ''), COALESCE(sort_order, 0), COALESCE(progress_snapshot_config, ''), COALESCE(fan_hotend_max_rpm, 0), COALESCE(fan_print_max_rpm, 0) FROM printer_configs")
+	rows, err := b.db.Query("SELECT printer_id, name, model, ip_address, api_key, toolheads, COALESCE(is_virtual, 0), COALESCE(printer_type, 'prusalink'), COALESCE(debug_log, 0), COALESCE(camera_snapshot_url, ''), COALESCE(sort_order, 0), COALESCE(progress_snapshot_config, ''), COALESCE(fan_hotend_max_rpm, 0), COALESCE(fan_print_max_rpm, 0), COALESCE(gateway_key, '') FROM printer_configs")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get printer configs: %w", err)
 	}
@@ -2536,11 +2556,11 @@ func (b *FilamentBridge) GetAllPrinterConfigs() (map[string]PrinterConfig, error
 
 	configs := make(map[string]PrinterConfig)
 	for rows.Next() {
-		var printerID, name, model, ipAddress, apiKey, printerType, cameraSnapshotURL, pscJSON string
+		var printerID, name, model, ipAddress, apiKey, printerType, cameraSnapshotURL, pscJSON, gatewayKey string
 		var toolheads, sortOrder int
 		var fanHotendMaxRPM, fanPrintMaxRPM int
 		var isVirtual, debugLog bool
-		if err := rows.Scan(&printerID, &name, &model, &ipAddress, &apiKey, &toolheads, &isVirtual, &printerType, &debugLog, &cameraSnapshotURL, &sortOrder, &pscJSON, &fanHotendMaxRPM, &fanPrintMaxRPM); err != nil {
+		if err := rows.Scan(&printerID, &name, &model, &ipAddress, &apiKey, &toolheads, &isVirtual, &printerType, &debugLog, &cameraSnapshotURL, &sortOrder, &pscJSON, &fanHotendMaxRPM, &fanPrintMaxRPM, &gatewayKey); err != nil {
 			return nil, fmt.Errorf("failed to scan printer config row: %w", err)
 		}
 		var psc ProgressSnapshotConfig
@@ -2561,6 +2581,7 @@ func (b *FilamentBridge) GetAllPrinterConfigs() (map[string]PrinterConfig, error
 			ProgressSnapshotConfig: psc,
 			FanHotendMaxRPM:        fanHotendMaxRPM,
 			FanPrintMaxRPM:         fanPrintMaxRPM,
+			GatewayKey:             gatewayKey,
 		}
 	}
 
@@ -2608,9 +2629,14 @@ func (b *FilamentBridge) SavePrinterConfig(printerID string, config PrinterConfi
 
 	pscJSON, _ := json.Marshal(config.ProgressSnapshotConfig)
 
+	// The gateway key is a credential and never travels in the JSON payload
+	// (PrinterConfig.GatewayKey is json:"-"), so an incoming config always has
+	// it empty. Writing that through would wipe the key already pasted into a
+	// slicer profile every time the edit dialog was saved. COALESCE NULLIF
+	// keeps the stored value whenever the incoming one is blank.
 	_, err := b.db.Exec(`
-		INSERT INTO printer_configs (printer_id, name, model, ip_address, api_key, toolheads, is_virtual, printer_type, debug_log, camera_snapshot_url, sort_order, progress_snapshot_config, fan_hotend_max_rpm, fan_print_max_rpm)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO printer_configs (printer_id, name, model, ip_address, api_key, toolheads, is_virtual, printer_type, debug_log, camera_snapshot_url, sort_order, progress_snapshot_config, fan_hotend_max_rpm, fan_print_max_rpm, gateway_key)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(printer_id) DO UPDATE SET
 			name = excluded.name,
 			model = excluded.model,
@@ -2624,8 +2650,9 @@ func (b *FilamentBridge) SavePrinterConfig(printerID string, config PrinterConfi
 			sort_order = excluded.sort_order,
 			progress_snapshot_config = excluded.progress_snapshot_config,
 			fan_hotend_max_rpm = excluded.fan_hotend_max_rpm,
-			fan_print_max_rpm = excluded.fan_print_max_rpm
-	`, printerID, config.Name, config.Model, config.IPAddress, config.APIKey, config.Toolheads, isVirtualInt, printerType, debugLogInt, config.CameraSnapshotURL, config.SortOrder, string(pscJSON), config.FanHotendMaxRPM, config.FanPrintMaxRPM)
+			fan_print_max_rpm = excluded.fan_print_max_rpm,
+			gateway_key = COALESCE(NULLIF(excluded.gateway_key, ''), printer_configs.gateway_key)
+	`, printerID, config.Name, config.Model, config.IPAddress, config.APIKey, config.Toolheads, isVirtualInt, printerType, debugLogInt, config.CameraSnapshotURL, config.SortOrder, string(pscJSON), config.FanHotendMaxRPM, config.FanPrintMaxRPM, config.GatewayKey)
 
 	b.mutex.Unlock()
 

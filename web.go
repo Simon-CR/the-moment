@@ -883,13 +883,6 @@ func (ws *WebServer) getConfigHandler(c *gin.Context) {
 	if config[ConfigKeyTheMomentAPIKey] != "" {
 		config[ConfigKeyTheMomentAPIKey] = maskedCredential
 	}
-	// The gateway signing secret derives every printer's key, so exposing it
-	// here would let anyone who can read the config forge a key for any printer
-	// and send it a print job. The keys themselves are served individually by
-	// the gateway-key endpoint; the secret never needs to leave the server.
-	if config[ConfigKeyGatewayKeySecret] != "" {
-		config[ConfigKeyGatewayKeySecret] = maskedCredential
-	}
 	c.JSON(http.StatusOK, config)
 }
 
@@ -904,12 +897,6 @@ func (ws *WebServer) updateConfigHandler(c *gin.Context) {
 	// Update each config value, skipping credential sentinels (unchanged masked values)
 	for key, value := range config {
 		if value == maskedCredential && key == ConfigKeyTheMomentAPIKey {
-			continue
-		}
-		// Without this, saving the settings form would write the literal mask
-		// back over the gateway secret and silently invalidate every printer
-		// key that had already been pasted into a slicer.
-		if value == maskedCredential && key == ConfigKeyGatewayKeySecret {
 			continue
 		}
 		if err := ws.bridge.SetConfigValue(key, value); err != nil {

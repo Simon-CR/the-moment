@@ -35,6 +35,18 @@ type PrinterConfig struct {
 	// showing RPM, which is always truthful even if less intuitive.
 	FanHotendMaxRPM int `json:"fan_hotend_max_rpm,omitempty"`
 	FanPrintMaxRPM  int `json:"fan_print_max_rpm,omitempty"`
+
+	// GatewayKey is the API key a slicer sends to route a job to this printer.
+	// One key, one printer, stored rather than derived from the printer's
+	// identity — so renaming a printer no longer silently invalidates the key
+	// already pasted into a slicer profile.
+	//
+	// json:"-" is deliberate. This is a credential and it is already served on
+	// its own by GET /api/printers/{id}/gateway-key; keeping it out of the
+	// general printer payload stops it appearing in every dashboard response.
+	// SavePrinterConfig preserves the stored value when the incoming one is
+	// empty, which it always is for exactly that reason.
+	GatewayKey string `json:"-"`
 }
 
 // ProgressSnapshotConfig controls automatic camera snapshots during a print.

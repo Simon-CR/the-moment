@@ -9,52 +9,82 @@ package main
 // start?
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"strings"
 )
 
-// ConfigKeyGatewayKeySecret seeds the per-printer gateway keys.
-//
-// Keys are derived rather than stored: a printer's key is an HMAC of its ID
-// under this secret. That avoids a schema migration, keeps keys stable across
-// restarts and backups, and makes revocation a single delete — clearing the
-// secret rotates every printer's key at once.
-const ConfigKeyGatewayKeySecret = "gateway_key_secret"
-
-// gatewayKeySecret returns the signing secret, creating one on first use.
-func (b *FilamentBridge) gatewayKeySecret() (string, error) {
-	secret, err := b.GetConfigValue(ConfigKeyGatewayKeySecret)
-	if err == nil && strings.TrimSpace(secret) != "" {
-		return secret, nil
-	}
-
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", fmt.Errorf("generating gateway key secret: %w", err)
-	}
-	secret = hex.EncodeToString(buf[:])
-	if err := b.SetConfigValue(ConfigKeyGatewayKeySecret, secret); err != nil {
-		return "", fmt.Errorf("storing gateway key secret: %w", err)
-	}
-	return secret, nil
-}
-
 // GatewayKeyFor returns the API key a slicer should use to send jobs to this
 // printer. It is shown in the printer's settings and pasted into the slicer's
 // API Key field, where it both identifies the target and authenticates.
+//
+// One key, one printer. Keys are STORED, not derived.
+//
+// They used to be an HMAC of the printer ID, which needed no schema change but
+// tied the key to the printer's identity — and that ID is the printer's name.
+// Renaming a printer therefore changed its key, and jobs from the slicer
+// profile you set up last month started being refused with nothing pointing at
+// the rename as the cause. A stored key survives renames, and issuing a new one
+// for a single printer no longer means re-pasting keys for all of them.
+//
+// Generated on first request rather than at printer creation, so printers that
+// predate this need no backfill.
 func (b *FilamentBridge) GatewayKeyFor(printerID string) (string, error) {
-	secret, err := b.gatewayKeySecret()
+	configs, err := b.GetAllPrinterConfigs()
+	if err != nil {
+		return "", fmt.Errorf("reading printer configs: %w", err)
+	}
+	config, ok := configs[printerID]
+	if !ok {
+		return "", fmt.Errorf("unknown printer %q", printerID)
+	}
+	if key := strings.TrimSpace(config.GatewayKey); key != "" {
+		return key, nil
+	}
+
+	key, err := newGatewayKey()
 	if err != nil {
 		return "", err
 	}
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(printerID))
-	// Ten bytes is 80 bits — far beyond guessing, and short enough to retype.
-	return "tm_" + hex.EncodeToString(mac.Sum(nil)[:10]), nil
+	config.GatewayKey = key
+	if err := b.SavePrinterConfig(printerID, config); err != nil {
+		return "", fmt.Errorf("storing gateway key: %w", err)
+	}
+	return key, nil
+}
+
+// newGatewayKey mints a key. Ten random bytes is 80 bits — far beyond guessing,
+// and short enough to retype off a screen without hating it.
+func newGatewayKey() (string, error) {
+	var buf [10]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("generating gateway key: %w", err)
+	}
+	return "tm_" + hex.EncodeToString(buf[:]), nil
+}
+
+// RegenerateGatewayKey issues a new key for one printer, invalidating the old
+// one. Any slicer profile still holding it will be refused until updated.
+func (b *FilamentBridge) RegenerateGatewayKey(printerID string) (string, error) {
+	configs, err := b.GetAllPrinterConfigs()
+	if err != nil {
+		return "", fmt.Errorf("reading printer configs: %w", err)
+	}
+	config, ok := configs[printerID]
+	if !ok {
+		return "", fmt.Errorf("unknown printer %q", printerID)
+	}
+	key, err := newGatewayKey()
+	if err != nil {
+		return "", err
+	}
+	config.GatewayKey = key
+	if err := b.SavePrinterConfig(printerID, config); err != nil {
+		return "", fmt.Errorf("storing gateway key: %w", err)
+	}
+	return key, nil
 }
 
 // PrinterByGatewayKey resolves the target printer from the key the slicer sent.
@@ -62,17 +92,25 @@ func (b *FilamentBridge) GatewayKeyFor(printerID string) (string, error) {
 // Comparison is constant-time. The key is the only thing standing between the
 // open internet and "print this file", so it is treated as a credential rather
 // than an identifier.
+//
+// One pass over the configs already in hand — no per-printer database read, and
+// no key derivation. An empty stored key never matches, so a printer that has
+// never been issued one cannot be hit by an empty or missing header.
 func (b *FilamentBridge) PrinterByGatewayKey(key string) (string, PrinterConfig, bool) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", PrinterConfig{}, false
+	}
 	printers, err := b.GetAllPrinterConfigs()
 	if err != nil {
 		return "", PrinterConfig{}, false
 	}
 	for printerID, config := range printers {
-		expected, err := b.GatewayKeyFor(printerID)
-		if err != nil {
+		stored := strings.TrimSpace(config.GatewayKey)
+		if stored == "" {
 			continue
 		}
-		if hmac.Equal([]byte(expected), []byte(key)) {
+		if subtle.ConstantTimeCompare([]byte(stored), []byte(key)) == 1 {
 			return printerID, config, true
 		}
 	}
