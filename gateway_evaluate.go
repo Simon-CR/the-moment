@@ -244,18 +244,21 @@ func (b *FilamentBridge) assignedSpools(printerID, printerName string) (map[int]
 
 // UploaderFor returns the client that can push a file to this printer.
 //
-// Only the two types that can actually receive one are supported. A virtual
-// printer has nowhere to send to, and refusing clearly beats accepting a job
-// that then vanishes.
+// PrusaLink only. A virtual printer has nowhere to send to, and refusing
+// clearly beats accepting a job that then vanishes.
+//
+// Klipper is deliberately NOT handled here even though Moonraker can accept an
+// upload. Klipper refuses an unaffordable job from inside PRINT_START, which is
+// better than a gateway on every count: the macro fires on every start path -
+// Mainsail, Fluidd, KlipperScreen, the job queue, a reprint from history -
+// while a gateway only ever sees what the slicer routes through it. Running
+// both would mean two implementations of the same rule, disagreeing eventually.
 func (b *FilamentBridge) UploaderFor(printerID string, config PrinterConfig) (GcodeUploader, error) {
 	if config.IsVirtual {
 		return nil, fmt.Errorf("%s is a virtual printer and cannot receive files", config.Name)
 	}
 
 	switch config.PrinterType {
-	case PrinterTypeMoonraker:
-		return NewMoonrakerUploader(config.IPAddress), nil
-
 	case PrinterTypePrusaLink, "":
 		return NewPrusaLinkClient(
 			config.IPAddress,
@@ -263,6 +266,12 @@ func (b *FilamentBridge) UploaderFor(printerID string, config PrinterConfig) (Gc
 			b.config.PrusaLinkTimeout,
 			b.config.PrusaLinkFileDownloadTimeout,
 		), nil
+
+	case PrinterTypeMoonraker:
+		return nil, fmt.Errorf(
+			"%s is a Klipper printer - the gateway does not send to it. "+
+				"Klipper checks the spool itself at PRINT_START, on every start "+
+				"path rather than only slicer uploads", config.Name)
 
 	default:
 		return nil, fmt.Errorf("%s printers cannot receive uploads from The Moment", config.PrinterType)

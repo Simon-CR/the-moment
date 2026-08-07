@@ -256,6 +256,16 @@ The Moment is also **not** a G-code repository. A job that arrives is parsed, ch
 
 Material comparison errs towards allowing the print. A missed mismatch wastes a print; a false refusal blocks a good one with no way to override, while you stand at the slicer wondering why.
 
+### PrusaLink printers only
+
+The gateway sends to **PrusaLink** printers. Klipper printers are not targets, and that is not a gap.
+
+Klipper can run the same check itself, from inside `PRINT_START`. That is strictly better: a macro fires on **every** start path — Mainsail, Fluidd, KlipperScreen, the job queue, a reprint from history — whereas a gateway only ever sees jobs a slicer routes through it. Send a job from the touchscreen and the gateway never knew it happened.
+
+Prusa firmware has no equivalent hook, so intercepting before the send is the only place the check can live. That is the whole reason the gateway exists.
+
+If you want this on a Klipper machine, put the check where it belongs: [klipper-spool-guard](https://github.com/Simon-CR/klipper-spool-guard).
+
 ### Setup
 
 1. **Settings → Advanced → Print Gateway.** Turn it on, pick a port, and restart The Moment. (A restart is needed because it opens a network port.)

@@ -5,28 +5,29 @@ package main
 // workflow needs the opposite direction: accept a sliced file, decide whether it
 // should run, and only then hand it to the machine.
 //
-// The two protocols differ more than they look:
-//
 //	PrusaLink  PUT  /api/v1/files/{storage}/{path}   raw body, decisions in headers
-//	Moonraker  POST /server/files/upload             multipart, decisions in form fields
 //
-// The PrusaLink details here are not guessed from documentation — they are taken
-// from PrusaSlicer's own implementation (src/slic3r/Utils/OctoPrint.cpp,
+// The details here are not guessed from documentation — they are taken from
+// PrusaSlicer's own implementation (src/slic3r/Utils/OctoPrint.cpp,
 // PrusaLink::put_inner), which is the reference client PrusaLink is actually
 // tested against. Two of them are load-bearing and easy to get wrong; both are
 // commented at the point of use.
+//
+// PrusaLink only, deliberately. A Moonraker uploader was here and was removed:
+// Klipper can refuse a job from inside PRINT_START, which beats a gateway on
+// every count. The macro fires on EVERY start path — Mainsail, Fluidd,
+// KlipperScreen, the job queue, a reprint from history — whereas a gateway only
+// ever sees jobs the slicer routes through it. Prusa has no equivalent hook, so
+// intercepting before the send is the only place a check can live there.
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // GcodeUploader is implemented by every printer client a file can be pushed to.
@@ -38,14 +39,10 @@ type GcodeUploader interface {
 	UploadGcode(filename string, content []byte, startPrint bool) error
 }
 
-// Compile-time proof that both clients satisfy the interface. Without these a
+// Compile-time proof that the client satisfies the interface. Without this a
 // mismatch would only surface wherever the gateway assigns one, which is far
 // from the code that broke.
-var (
-	_ GcodeUploader = (*PrusaLinkClient)(nil)
-	_ GcodeUploader = (*MoonrakerClient)(nil)
-	_ GcodeUploader = (*MoonrakerUploader)(nil)
-)
+var _ GcodeUploader = (*PrusaLinkClient)(nil)
 
 // ─── PrusaLink ───────────────────────────────────────────────────────────────
 
@@ -182,98 +179,6 @@ func escapePathElements(path string) string {
 		parts[i] = url.PathEscape(part)
 	}
 	return strings.Join(parts, "/")
-}
-
-// ─── Moonraker ───────────────────────────────────────────────────────────────
-
-// MoonrakerUploader pushes files to Moonraker over plain HTTP.
-//
-// It exists separately from MoonrakerClient because that type opens a
-// WebSocket and starts a reconnecting goroutine the moment it is constructed.
-// Building one per upload would leak a connection and a goroutine for every
-// job sent. Uploading needs neither — it is one HTTP request — so the gateway
-// uses this instead.
-type MoonrakerUploader struct {
-	host       string
-	httpClient *http.Client
-}
-
-// NewMoonrakerUploader builds a stateless uploader. There is nothing to close.
-func NewMoonrakerUploader(host string) *MoonrakerUploader {
-	return &MoonrakerUploader{
-		host: normalizeMoonrakerHost(host),
-		// Generous next to the default client: a 44 MB job over a slow link
-		// takes appreciably longer than a status query.
-		httpClient: &http.Client{Timeout: 5 * time.Minute},
-	}
-}
-
-// UploadGcode stores a file in Moonraker's gcodes root.
-func (u *MoonrakerUploader) UploadGcode(filename string, content []byte, startPrint bool) error {
-	return uploadToMoonraker(u.httpClient, u.host, filename, content, startPrint)
-}
-
-// UploadGcode stores a file in Moonraker's gcodes root using an existing
-// client's connection settings.
-func (c *MoonrakerClient) UploadGcode(filename string, content []byte, startPrint bool) error {
-	return uploadToMoonraker(c.httpClient, c.host, filename, content, startPrint)
-}
-
-func uploadToMoonraker(httpClient *http.Client, host, filename string, content []byte, startPrint bool) error {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-
-	// "gcodes" is the only root a print can be started from; config and logs
-	// exist but are not printable.
-	if err := writer.WriteField("root", "gcodes"); err != nil {
-		return fmt.Errorf("failed to build upload form: %w", err)
-	}
-
-	// Unlike PrusaLink, Moonraker compares this against the literal string
-	// "true", so a false value is harmless. It is still only sent when starting,
-	// to keep the two implementations reasoning the same way.
-	if startPrint {
-		if err := writer.WriteField("print", "true"); err != nil {
-			return fmt.Errorf("failed to build upload form: %w", err)
-		}
-	}
-
-	// The file part is written by hand rather than with CreateFormFile so the
-	// content type is G-code rather than the application/octet-stream that
-	// helper hardcodes.
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition",
-		fmt.Sprintf(`form-data; name="file"; filename="%s"`, escapeQuotes(filename)))
-	header.Set("Content-Type", "text/x.gcode")
-	part, err := writer.CreatePart(header)
-	if err != nil {
-		return fmt.Errorf("failed to build upload form: %w", err)
-	}
-	if _, err := part.Write(content); err != nil {
-		return fmt.Errorf("failed to write upload body: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return fmt.Errorf("failed to finalise upload form: %w", err)
-	}
-
-	req, err := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("http://%s/server/files/upload", host), &body)
-	if err != nil {
-		return fmt.Errorf("failed to create upload request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to upload to Moonraker: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Moonraker upload failed: HTTP %d - %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-	return nil
 }
 
 // escapeQuotes protects a filename embedded in a Content-Disposition header.
