@@ -126,9 +126,13 @@ function renderGatewayKeys(wrap, keys) {
             '<td style="padding:6px 8px;">' + gwEscapeHtml(k.printer_name) + '</td>' +
             '<td style="padding:6px 8px;"><code>' + gwEscapeHtml(host) + '</code></td>' +
             '<td style="padding:6px 8px;"><code>' + gwEscapeHtml(k.api_key) + '</code></td>' +
-            '<td style="padding:6px 8px; text-align:right;">' +
+            '<td style="padding:6px 8px; text-align:right; white-space:nowrap;">' +
             '<button class="btn btn-secondary" style="padding:2px 10px; font-size:0.85em;" ' +
-            'onclick="copyGatewayKey(\'' + gwEscapeHtml(k.api_key) + '\')">Copy</button>' +
+            'onclick="copyGatewayKey(\'' + gwEscapeHtml(k.api_key) + '\')">Copy</button> ' +
+            '<button class="btn btn-secondary" style="padding:2px 10px; font-size:0.85em;" ' +
+            'onclick="regenerateGatewayKey(\'' + gwEscapeHtml(k.printer_id) + '\', \'' +
+            gwEscapeHtml(k.printer_name) + '\')" ' +
+            'title="Issue a new key for this printer. The current one stops working.">New key</button>' +
             '</td></tr>';
     });
 
@@ -139,6 +143,31 @@ function copyGatewayKey(key) {
     navigator.clipboard.writeText(key)
         .then(() => showToast('Key copied', 'success'))
         .catch(() => showToast('Could not copy — select and copy it manually', 'error'));
+}
+
+// regenerateGatewayKey issues a new key for one printer.
+//
+// Confirmed first, and the confirmation names the printer: this breaks the
+// slicer profile pointed at it until the new key is pasted in, and with
+// several printers configured it is worth being sure which one is being
+// changed. Only this printer's key moves — the others are independent.
+function regenerateGatewayKey(printerID, printerName) {
+    const message = 'Issue a new gateway key for ' + printerName + '?\n\n' +
+        'The current key stops working immediately. Any slicer profile still ' +
+        'using it will be refused until you paste in the new one.\n\n' +
+        'Other printers are unaffected.';
+    if (!confirm(message)) return;
+
+    fetch('/api/printers/' + encodeURIComponent(printerID) + '/gateway-key/regenerate',
+        { method: 'POST' })
+        .then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e)))
+        .then(() => {
+            showToast('New key issued for ' + printerName + ' — update the slicer', 'success');
+            loadGatewayKeys();
+        })
+        .catch(err => {
+            showToast((err && err.error) || 'Could not issue a new key', 'error');
+        });
 }
 
 // loadHeldJobs renders jobs waiting on a spool decision.

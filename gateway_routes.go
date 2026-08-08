@@ -8,6 +8,7 @@ package main
 // fix the assignment and send the job on. Cancelling drops it.
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +25,7 @@ func (ws *WebServer) registerGatewayRoutes(api *gin.RouterGroup) {
 	api.POST("/gateway/held/:job_id/release", ws.gatewayHeldReleaseHandler)
 	api.DELETE("/gateway/held/:job_id", ws.gatewayHeldCancelHandler)
 	api.GET("/printers/:id/gateway-key", ws.gatewayKeyHandler)
+	api.POST("/printers/:id/gateway-key/regenerate", ws.gatewayKeyRegenerateHandler)
 }
 
 // gatewayStatusHandler reports whether the gateway is running, so the UI can
@@ -190,5 +192,42 @@ func (ws *WebServer) gatewayKeyHandler(c *gin.Context) {
 		// Everything the user has to type into the slicer, so the UI can show
 		// it without having to know the OctoPrint conventions.
 		"host_type": "OctoPrint",
+	})
+}
+
+// gatewayKeyRegenerateHandler issues a new key for one printer.
+//
+// POST rather than GET because it changes state: the previous key stops
+// working the moment this returns, and any slicer profile still holding it
+// will be refused until it is updated. Scoped to one printer deliberately —
+// the keys are independent, so revoking a leaked one does not disturb the
+// others.
+func (ws *WebServer) gatewayKeyRegenerateHandler(c *gin.Context) {
+	printerID := c.Param("id")
+
+	printers, err := ws.bridge.GetAllPrinterConfigs()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	config, ok := printers[printerID]
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "printer not found"})
+		return
+	}
+
+	key, err := ws.bridge.RegenerateGatewayKey(printerID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	log.Printf("🔑 [Gateway] regenerated the API key for %s — the previous key no longer works", config.Name)
+
+	c.JSON(http.StatusOK, gin.H{
+		"printer_id":   printerID,
+		"printer_name": config.Name,
+		"api_key":      key,
+		"host_type":    "OctoPrint",
 	})
 }

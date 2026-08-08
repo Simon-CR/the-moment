@@ -282,6 +282,12 @@ If you want this on a Klipper machine, put the check where it belongs: [klipper-
 
 Add one physical printer per real printer, each with its own key.
 
+Keys are independent — one per printer, stored rather than derived, so renaming
+a printer does **not** invalidate the key already in your slicer. If a key
+leaks or you want a fresh one, **New key** next to it issues a replacement for
+that printer alone; the others keep working. The old key stops working
+immediately, so update the slicer profile before sending again.
+
 ### When a job is refused
 
 The slicer shows the reason verbatim in an error dialog. Which of these you get depends on **Settings → Advanced → When a spool is wrong, short or missing**:
@@ -416,6 +422,7 @@ The Moment exposes a REST API for integration with other tools and the OctoPrint
 | `POST` | `/api/gateway/held/{id}/release` | Re-check a held job and send it |
 | `DELETE` | `/api/gateway/held/{id}` | Discard a held job |
 | `GET` | `/api/printers/{id}/gateway-key` | The slicer API key for this printer |
+| `POST` | `/api/printers/{id}/gateway-key/regenerate` | Issue a new key for this printer; the old one stops working |
 
 The gateway itself listens on its **own port** and speaks OctoPrint, not this API:
 
