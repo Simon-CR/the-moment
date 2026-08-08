@@ -23,6 +23,10 @@ type PrusaLinkClient struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
+	// uploadClient carries the long timeouts a multi-megabyte file transfer
+	// needs. Kept separate so polling can stay impatient — see
+	// NewPrusaLinkClient.
+	uploadClient *http.Client
 }
 
 // PrusaLinkStatus represents the status response from /api/v1/status.
@@ -154,7 +158,26 @@ type PrusaLinkInfo struct {
 	MinExtrusionTemp int     `json:"min_extrusion_temp"`
 }
 
-// NewPrusaLinkClient creates a new PrusaLink client
+// NewPrusaLinkClient creates a new PrusaLink client.
+//
+// TWO http clients, because polling and file transfer want opposite things.
+//
+// Polling wants to fail fast: a status request that has not answered in ten
+// seconds is a printer that is off or unplugged, and the dashboard should say
+// so rather than hang.
+//
+// Uploading a sliced file wants the opposite. The body can be many megabytes
+// over the printer's own wireless, and PrusaLink does not send a response
+// header until it has finished writing the whole file to USB — so both the
+// overall deadline AND ResponseHeaderTimeout have to allow for the write, not
+// just the transfer. Ten seconds of either refuses any real print file:
+//
+//	Put "http://.../api/v1/files/usb/....bgcode": context deadline exceeded
+//	  (Client.Timeout exceeded while awaiting headers)
+//
+// fileDownloadTimeout supplies the long one. It is 600s by default and already
+// configurable, and now governs large transfers in both directions rather than
+// downloads alone.
 func NewPrusaLinkClient(ipAddress, apiKey string, timeout, fileDownloadTimeout int) *PrusaLinkClient {
 	dialer := &net.Dialer{
 		Timeout:   5 * time.Second,
@@ -170,12 +193,29 @@ func NewPrusaLinkClient(ipAddress, apiKey string, timeout, fileDownloadTimeout i
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 
+	// Same dialer settings; only the header wait differs. A separate transport
+	// rather than a relaxed shared one, so slow uploads cannot make a dead
+	// printer look merely slow on the polling path.
+	transferTimeout := time.Duration(fileDownloadTimeout) * time.Second
+	uploadTransport := &http.Transport{
+		DialContext:           dialer.DialContext,
+		MaxIdleConns:          10,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
+		ResponseHeaderTimeout: transferTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
 	return &PrusaLinkClient{
 		baseURL: fmt.Sprintf("http://%s", ipAddress),
 		apiKey:  apiKey,
 		httpClient: &http.Client{
 			Timeout:   time.Duration(timeout) * time.Second,
 			Transport: transport,
+		},
+		uploadClient: &http.Client{
+			Timeout:   transferTimeout,
+			Transport: uploadTransport,
 		},
 	}
 }

@@ -50,13 +50,22 @@ var _ GcodeUploader = (*PrusaLinkClient)(nil)
 // FreeSpace matter: a Core One reports its USB stick and its internal storage
 // together, and read-only media is exactly what has already cost this project
 // filament data elsewhere.
+//
+// FreeSpace and Available are POINTERS because absent and zero mean different
+// things, and this firmware omits both. A Core One on Buddy 6.5.7 answers:
+//
+//	{"path":"/usb/","name":"usb","type":"USB","read_only":false,"available":true}
+//
+// with no free_space at all. Decoded into an int64 that is 0, which read as
+// "full", so a perfectly good USB stick was refused with "no free space" —
+// a message stating a measurement that had never been taken.
 type PrusaLinkStorage struct {
 	Path      string `json:"path"`
 	Name      string `json:"name"`
 	Type      string `json:"type"`
 	ReadOnly  bool   `json:"read_only"`
-	FreeSpace int64  `json:"free_space"`
-	Available bool   `json:"available"`
+	FreeSpace *int64 `json:"free_space"`
+	Available *bool  `json:"available"`
 }
 
 // Storages lists the printer's storage media.
@@ -99,9 +108,23 @@ func (c *PrusaLinkClient) UploadStorage() (string, error) {
 		return "", err
 	}
 	for _, s := range storages {
-		if !s.ReadOnly && s.FreeSpace > 0 {
-			return s.Path, nil
+		if s.ReadOnly {
+			continue
 		}
+		// Only skip when the printer says the medium is absent. A missing
+		// `available` must not read as false.
+		if s.Available != nil && !*s.Available {
+			continue
+		}
+		// UNKNOWN FREE SPACE IS NOT THE SAME AS NONE. Buddy 6.5.7 omits
+		// free_space entirely, and refusing on that made a writable stick look
+		// full. When the figure is absent, try the upload: the printer refuses
+		// the write itself if it is genuinely out of room, and a refusal from
+		// the printer is worth more than a guess made here.
+		if s.FreeSpace != nil && *s.FreeSpace <= 0 {
+			continue
+		}
+		return s.Path, nil
 	}
 	if len(storages) == 0 {
 		return "", fmt.Errorf("printer reports no storage media")
@@ -113,7 +136,9 @@ func (c *PrusaLinkClient) UploadStorage() (string, error) {
 		switch {
 		case s.ReadOnly:
 			detail = append(detail, fmt.Sprintf("%s: read only", s.Path))
-		case s.FreeSpace <= 0:
+		case s.Available != nil && !*s.Available:
+			detail = append(detail, fmt.Sprintf("%s: not present", s.Path))
+		case s.FreeSpace != nil && *s.FreeSpace <= 0:
 			detail = append(detail, fmt.Sprintf("%s: no free space", s.Path))
 		}
 	}
@@ -157,7 +182,21 @@ func (c *PrusaLinkClient) UploadGcodeTo(storage, filename string, content []byte
 		req.Header.Set("Print-After-Upload", "?1")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	// uploadClient, not httpClient: the polling client's 10 s deadline refuses
+	// any real print file, and PrusaLink withholds the response header until
+	// the whole body is written to USB. See NewPrusaLinkClient.
+	//
+	// The DefaultClient fallback matters: a zero-value PrusaLinkClient has BOTH
+	// clients nil (one is built for parsing helpers that make no requests), and
+	// falling back to the equally-nil httpClient still panics.
+	client := c.uploadClient
+	if client == nil {
+		client = c.httpClient
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to upload to PrusaLink: %w", err)
 	}
