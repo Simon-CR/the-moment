@@ -37,10 +37,18 @@ type PrusaLinkStatus struct {
 		Progress      float64 `json:"progress"`
 		TimeRemaining int     `json:"time_remaining"`
 		TimePrinting  int     `json:"time_printing"`
-		// FilamentChangeIn is seconds until the next M600, or the same value as
-		// TimeRemaining when there is no colour change in the file. Present on
-		// Buddy 6.5.7; declared here so the API-shape monitor stops reporting it
-		// as an unknown field on every print.
+		// FilamentChangeIn is seconds until the printer's next filament change.
+		// Present on Buddy 6.5.7; declared here so the API-shape monitor stops
+		// reporting it as an unknown field on every print.
+		//
+		// It comes from the printer's own parse of the file at print start, so
+		// it is a useful independent witness: on 2026-08-08 a job reported
+		// filament_change_in == time_remaining == 12540 on the first poll, and
+		// an M600 duly fired on the last layer. The change was in the sliced
+		// file, not introduced anywhere downstream.
+		//
+		// What the value means when a file has NO change is not established
+		// here — do not assume it equals TimeRemaining.
 		FilamentChangeIn int `json:"filament_change_in"`
 	} `json:"job"`
 	Printer struct {

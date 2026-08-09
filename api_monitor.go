@@ -61,9 +61,10 @@ func statusSchema() map[string]bool {
 		"/job/progress":       true,
 		"/job/time_remaining": true,
 		"/job/time_printing":  true,
-		// Seconds until the next M600, or a copy of time_remaining when the
-		// file has no colour change. Buddy 6.5.7 sends it on every print, which
-		// made this alert fire on every print until it was declared.
+		// Seconds until the printer's next filament change. Buddy 6.5.7 sends
+		// it on every print, which made this alert fire on every print until
+		// it was declared. See PrusaLinkStatus for what it does and does not
+		// tell you.
 		"/job/filament_change_in":     true,
 		"/storage":                    true,
 		"/storage/path":               true,
