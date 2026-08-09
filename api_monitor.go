@@ -56,11 +56,15 @@ func NewAPIShapeMonitor() *APIShapeMonitor {
 //   - printer.axis_x / axis_y: present when idle, absent while printing (Core One L)
 func statusSchema() map[string]bool {
 	return map[string]bool{
-		"/job":                        true,
-		"/job/id":                     true,
-		"/job/progress":               true,
-		"/job/time_remaining":         true,
-		"/job/time_printing":          true,
+		"/job":                true,
+		"/job/id":             true,
+		"/job/progress":       true,
+		"/job/time_remaining": true,
+		"/job/time_printing":  true,
+		// Seconds until the next M600, or a copy of time_remaining when the
+		// file has no colour change. Buddy 6.5.7 sends it on every print, which
+		// made this alert fire on every print until it was declared.
+		"/job/filament_change_in":     true,
 		"/storage":                    true,
 		"/storage/path":               true,
 		"/storage/name":               true,

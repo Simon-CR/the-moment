@@ -358,19 +358,35 @@ function updatePrintErrors(printErrors) {
         const errorElement = document.createElement('div');
         errorElement.className = 'print-error';
         errorElement.setAttribute('data-error-id', error.id);
-        errorElement.style.cssText = 'background: #f8d7da; border: 1px solid #f5c6cb; color: #721c24; padding: 20px; margin: 20px 0; border-radius: 8px;';
 
         const timestamp = new Date(error.timestamp).toLocaleString();
 
-        errorElement.innerHTML = `
-            <h4 style="margin-top: 0;">⚠️ Print Processing Failed</h4>
-            <p><strong>Printer:</strong> ${error.printer_name}</p>
-            <p><strong>File:</strong> ${error.filename}</p>
-            <p><strong>Time:</strong> ${timestamp}</p>
-            <p><strong>Error:</strong> ${error.error}</p>
-            <p><strong>Action Required:</strong> Please update Spoolman manually with the correct filament usage for this print.</p>
-            <button class="btn" onclick="acknowledgeError('${error.id}')" style="background: #dc3545; margin-top: 10px;">Acknowledge</button>
-        `;
+        // An API-shape notice is informational: the response still decoded and
+        // filament tracking carried on. It must NOT inherit the failure copy —
+        // telling the user to correct Spoolman by hand would double-count.
+        if (error.kind === 'api_change') {
+            errorElement.style.cssText = 'background: #fff3cd; border: 1px solid #ffeeba; color: #7a5c00; padding: 20px; margin: 20px 0; border-radius: 8px;';
+            errorElement.innerHTML = `
+                <h4 style="margin-top: 0;">ℹ️ The printer sent something new</h4>
+                <p><strong>Printer:</strong> ${error.printer_name}</p>
+                <p><strong>Endpoint:</strong> ${error.filename}</p>
+                <p><strong>Time:</strong> ${timestamp}</p>
+                <p>${error.error}</p>
+                <p>Your print is unaffected and filament tracking carried on as normal — nothing needs correcting. This is a note for whoever maintains The Moment.</p>
+                <button class="btn btn-secondary" onclick="acknowledgeError('${error.id}')" style="margin-top: 10px;">Dismiss</button>
+            `;
+        } else {
+            errorElement.style.cssText = 'background: #f8d7da; border: 1px solid #f5c6cb; color: #721c24; padding: 20px; margin: 20px 0; border-radius: 8px;';
+            errorElement.innerHTML = `
+                <h4 style="margin-top: 0;">⚠️ Print Processing Failed</h4>
+                <p><strong>Printer:</strong> ${error.printer_name}</p>
+                <p><strong>File:</strong> ${error.filename}</p>
+                <p><strong>Time:</strong> ${timestamp}</p>
+                <p><strong>Error:</strong> ${error.error}</p>
+                <p><strong>Action Required:</strong> Please update Spoolman manually with the correct filament usage for this print.</p>
+                <button class="btn" onclick="acknowledgeError('${error.id}')" style="background: #dc3545; margin-top: 10px;">Acknowledge</button>
+            `;
+        }
 
         container.appendChild(errorElement);
     });

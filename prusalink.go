@@ -37,6 +37,11 @@ type PrusaLinkStatus struct {
 		Progress      float64 `json:"progress"`
 		TimeRemaining int     `json:"time_remaining"`
 		TimePrinting  int     `json:"time_printing"`
+		// FilamentChangeIn is seconds until the next M600, or the same value as
+		// TimeRemaining when there is no colour change in the file. Present on
+		// Buddy 6.5.7; declared here so the API-shape monitor stops reporting it
+		// as an unknown field on every print.
+		FilamentChangeIn int `json:"filament_change_in"`
 	} `json:"job"`
 	Printer struct {
 		State        string  `json:"state"`

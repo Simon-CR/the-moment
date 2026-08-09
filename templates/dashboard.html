@@ -30,6 +30,20 @@
     {{if .HasPrintErrors}}
     <div id="print-errors-container">
         {{range .PrintErrors}}
+        {{if eq .Kind "api_change"}}
+        <!-- Informational. Tracking is unaffected, so this must NOT carry the
+             failure copy: telling the user to correct Spoolman by hand here
+             would double-count the print. -->
+        <div class="dashboard-alert dashboard-alert-warning" data-error-id="{{.ID}}" style="margin-bottom:10px;">
+            <h4 style="margin:0 0 8px;">ℹ️ The printer sent something new</h4>
+            <p><strong>Printer:</strong> {{.PrinterName}}</p>
+            <p><strong>Endpoint:</strong> {{.Filename}}</p>
+            <p><strong>Time:</strong> <span class="error-timestamp" data-timestamp="{{.Timestamp.Format "2006-01-02T15:04:05Z07:00"}}">{{.Timestamp.Format "2006-01-02 15:04:05"}}</span></p>
+            <p>{{.Error}}</p>
+            <p style="margin-bottom:10px;">Your print is unaffected and filament tracking carried on as normal — nothing needs correcting. This is a note for whoever maintains The Moment.</p>
+            <button class="btn btn-small btn-secondary" onclick="acknowledgeError('{{.ID}}')">Dismiss</button>
+        </div>
+        {{else}}
         <div class="dashboard-alert dashboard-alert-error" data-error-id="{{.ID}}" style="margin-bottom:10px;">
             <h4 style="margin:0 0 8px;">⚠️ Print Processing Failed</h4>
             <p><strong>Printer:</strong> {{.PrinterName}}</p>
@@ -39,6 +53,7 @@
             <p style="margin-bottom:10px;">Please update Spoolman manually with the correct filament usage for this print.</p>
             <button class="btn btn-small" onclick="acknowledgeError('{{.ID}}')" style="background:#dc3545;">Acknowledge</button>
         </div>
+        {{end}}
         {{end}}
     </div>
     {{end}}

@@ -321,11 +321,25 @@ type PrintSession struct {
 }
 
 // PrintError represents a failed print processing attempt
+// Notice kinds. An empty Kind means PrintNoticeFailure, so anything written by
+// an older build still renders as it did.
+const (
+	// PrintNoticeFailure: filament data was lost and Spoolman needs correcting
+	// by hand. The only kind that should ask the user to touch Spoolman.
+	PrintNoticeFailure = "failure"
+	// PrintNoticeAPIChange: PrusaLink sent a field The Moment does not decode.
+	// Informational — tracking is unaffected and no correction is wanted.
+	PrintNoticeAPIChange = "api_change"
+)
+
 type PrintError struct {
-	ID           string    `json:"id"`
-	PrinterName  string    `json:"printer_name"`
-	Filename     string    `json:"filename"`
-	Error        string    `json:"error"`
+	ID          string `json:"id"`
+	PrinterName string `json:"printer_name"`
+	Filename    string `json:"filename"`
+	Error       string `json:"error"`
+	// Kind decides how the dashboard renders this. See the constants above:
+	// a shape-change notice must not carry a failure's call to action.
+	Kind         string    `json:"kind,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 	Acknowledged bool      `json:"acknowledged"`
 }
@@ -449,6 +463,10 @@ func NewFilamentBridge(config *Config) (*FilamentBridge, error) {
 
 	if err := bridge.migrateGatewayKeys(); err != nil {
 		return nil, fmt.Errorf("failed to migrate gateway keys: %w", err)
+	}
+
+	if err := bridge.migrateGatewayEvents(); err != nil {
+		return nil, fmt.Errorf("failed to migrate gateway events: %w", err)
 	}
 
 	if err := bridge.migratePrinterCostSettings(); err != nil {
@@ -1136,6 +1154,41 @@ func (b *FilamentBridge) migratePrinterFanMaxRPM() error {
 	b.db.Exec(`ALTER TABLE printer_configs ADD COLUMN fan_hotend_max_rpm INTEGER DEFAULT 0`)
 	b.db.Exec(`ALTER TABLE printer_configs ADD COLUMN fan_print_max_rpm INTEGER DEFAULT 0`)
 	return nil
+}
+
+// migrateGatewayEvents adds the gateway's decision log.
+//
+// Every gateway FAILURE was already logged and every SUCCESS was not, which
+// left the one thing the gateway exists to do as the only thing it never
+// reported. This records both, so "did the check actually run" has an answer,
+// and so the counts are available at all — how many jobs went through, how
+// many were stopped before wasting filament.
+//
+// Decisions only. No G-code is stored, so The Moment still is not a file
+// repository.
+func (b *FilamentBridge) migrateGatewayEvents() error {
+	if _, err := b.db.Exec(`
+		CREATE TABLE IF NOT EXISTS gateway_events (
+			id             INTEGER PRIMARY KEY AUTOINCREMENT,
+			started_at     TIMESTAMP NOT NULL,
+			finished_at    TIMESTAMP,
+			printer_id     TEXT NOT NULL,
+			printer_name   TEXT NOT NULL DEFAULT '',
+			filename       TEXT DEFAULT '',
+			size_bytes     INTEGER DEFAULT 0,
+			material       TEXT DEFAULT '',
+			grams_required REAL DEFAULT 0,
+			status         TEXT NOT NULL,
+			detail         TEXT DEFAULT '',
+			checked        TEXT DEFAULT ''
+		)`); err != nil {
+		return fmt.Errorf("failed to create gateway_events: %w", err)
+	}
+	b.db.Exec(`CREATE INDEX IF NOT EXISTS idx_gateway_events_started ON gateway_events(started_at DESC)`)
+
+	// A job left "in flight" by a crash or a restart would otherwise show as
+	// permanently in progress.
+	return b.sweepStaleGatewayEvents()
 }
 
 // migrateGatewayKeys adds the per-printer gateway API key.
@@ -3598,8 +3651,12 @@ func (b *FilamentBridge) monitorPrusaLink(printerID string, config PrinterConfig
 			diff := FormatDiff("/api/v1/"+check.endpoint, added, removed)
 			cl.Append("EV", "api_change", diff, "")
 			if b.apiMonitor.ShouldAlert(printerID) {
-				b.addPrintError(printerID, "api/v1/"+check.endpoint,
-					"PrusaLink API shape changed — "+diff+". Check struct and update if needed.")
+				// Informational, NOT a failure: the response still decoded and
+				// tracking carried on. Raising it as a failure told the user to
+				// fix Spoolman by hand, which would have double-counted.
+				b.addPrintNotice(printerID, "api/v1/"+check.endpoint,
+					"PrusaLink API shape changed — "+diff+". Check struct and update if needed.",
+					PrintNoticeAPIChange)
 				b.apiMonitor.SetAlertPending(printerID)
 			}
 		}
@@ -4701,6 +4758,18 @@ func sanitizeErrorID(s string) string {
 
 // addPrintError adds a new print error
 func (b *FilamentBridge) addPrintError(printerName, filename, errorMsg string) {
+	b.addPrintNotice(printerName, filename, errorMsg, PrintNoticeFailure)
+}
+
+// addPrintNotice records a dashboard notice of a given kind.
+//
+// Kind exists because an API-shape change was being rendered with the copy of a
+// data-loss failure: "Print Processing Failed … please update Spoolman manually
+// with the correct filament usage for this print." Nothing had failed and
+// tracking was running normally, so following that instruction would have
+// DOUBLE-COUNTED the filament. A notice that prescribes the wrong corrective
+// action is worse than one that is merely unclear.
+func (b *FilamentBridge) addPrintNotice(printerName, filename, message, kind string) {
 	b.errorMutex.Lock()
 	defer b.errorMutex.Unlock()
 
@@ -4712,13 +4781,19 @@ func (b *FilamentBridge) addPrintError(printerName, filename, errorMsg string) {
 		ID:           errorID,
 		PrinterName:  printerName,
 		Filename:     filename,
-		Error:        errorMsg,
+		Error:        message,
+		Kind:         kind,
 		Timestamp:    time.Now(),
 		Acknowledged: false,
 	}
 
+	if kind == PrintNoticeAPIChange {
+		log.Printf("ℹ️  PrusaLink sent a field The Moment does not know about, on %s (%s): %s — tracking is unaffected",
+			printerName, filename, message)
+		return
+	}
 	log.Printf("⚠️  Print processing failed for %s (%s): %s - Manual Spoolman update required",
-		printerName, filename, errorMsg)
+		printerName, filename, message)
 }
 
 // GetStatus gets current status of all printers and mappings
