@@ -46,8 +46,15 @@ type gatewayDeps interface {
 	// where the job goes.
 	PrinterByGatewayKey(key string) (printerID string, config PrinterConfig, ok bool)
 
-	// EvaluateJob reports why a job should not run, or nil if it should.
-	EvaluateJob(printerID string, config PrinterConfig, job *GatewayJob) ([]GatewayProblem, error)
+	// EvaluateJob reports why a job should not run, or nil if it should, plus
+	// what it compared so a pass can be recorded rather than being silent.
+	EvaluateJob(printerID string, config PrinterConfig, job *GatewayJob) ([]GatewayProblem, []GatewayCheck, error)
+
+	// BeginGatewayEvent and FinishGatewayEvent record the decision. Both
+	// successes and refusals, so "did the check run" has an answer and the
+	// counts exist at all.
+	BeginGatewayEvent(ev *GatewayEvent) error
+	FinishGatewayEvent(ev *GatewayEvent) error
 
 	// UploaderFor returns the client that can push a file to this printer.
 	UploaderFor(printerID string, config PrinterConfig) (GcodeUploader, error)

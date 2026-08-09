@@ -433,6 +433,19 @@
                 <button class="btn" onclick="saveGatewaySettings()">💾 Save Gateway Settings</button>
             </div>
 
+            <div id="gatewayActivityWrap" style="margin-top: 24px;">
+                <h4 style="margin-bottom:8px;">Recent activity</h4>
+                <div class="help-text" style="margin-bottom:8px;">
+                    Every job the gateway handled — <strong>sent as well as refused</strong>, and what
+                    it compared to decide. A job that passes is forwarded and released, so this is the
+                    only place a successful check leaves a trace.
+                </div>
+                <div id="gatewayStats" style="margin-bottom:12px; font-size:0.9em;"></div>
+                <div id="gatewayActivity">
+                    <div style="color:var(--text-secondary); font-size:0.9em;">Loading…</div>
+                </div>
+            </div>
+
             <div id="gatewayKeysWrap" style="margin-top: 24px;">
                 <h4 style="margin-bottom:8px;">Slicer setup</h4>
                 <div class="help-text" style="margin-bottom:12px;">

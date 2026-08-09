@@ -10,6 +10,8 @@ package main
 import (
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -21,6 +23,8 @@ func (ws *WebServer) SetGateway(gateway *GatewayServer) {
 
 func (ws *WebServer) registerGatewayRoutes(api *gin.RouterGroup) {
 	api.GET("/gateway/status", ws.gatewayStatusHandler)
+	api.GET("/gateway/activity", ws.gatewayActivityHandler)
+	api.GET("/gateway/stats", ws.gatewayStatsHandler)
 	api.GET("/gateway/held", ws.gatewayHeldListHandler)
 	api.POST("/gateway/held/:job_id/release", ws.gatewayHeldReleaseHandler)
 	api.DELETE("/gateway/held/:job_id", ws.gatewayHeldCancelHandler)
@@ -113,15 +117,41 @@ func (ws *WebServer) gatewayHeldReleaseHandler(c *gin.Context) {
 		return
 	}
 
-	problems, err := ws.bridge.EvaluateJob(entry.PrinterID, config, entry.Job)
+	problems, checks, err := ws.bridge.EvaluateJob(entry.PrinterID, config, entry.Job)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not re-check filament: " + err.Error()})
 		return
 	}
+
+	// A release is a gateway decision like any other, and it is re-checked
+	// rather than sent on trust — so it belongs in the record with the rest.
+	ev := &GatewayEvent{
+		PrinterID:   entry.PrinterID,
+		PrinterName: config.Name,
+		Filename:    entry.Job.Filename,
+		Material:    entry.Job.Material,
+		SizeBytes:   len(entry.Job.Content),
+		Checked:     SummariseChecks(checks),
+	}
+	for _, usage := range entry.Job.RequiredByTool {
+		ev.GramsRequired += usage.Grams
+	}
+	if err := ws.bridge.BeginGatewayEvent(ev); err != nil {
+		log.Printf("🚪 [Gateway] could not record the released job: %v", err)
+	}
+	finish := func(status, detail string) {
+		ev.Status = status
+		ev.Detail = detail
+		if err := ws.bridge.FinishGatewayEvent(ev); err != nil {
+			log.Printf("🚪 [Gateway] could not record the release outcome: %v", err)
+		}
+	}
+
 	if len(problems) > 0 {
 		// Put it back so the user can fix the spool and try again, rather than
 		// losing the job to a failed release.
 		ws.gateway.held.put(entry.ID, entry.PrinterID, entry.Job, problems)
+		finish(GatewayStatusHeld, strings.Join(problemMessages(problems), "; "))
 		c.JSON(http.StatusConflict, gin.H{
 			"error":    "still not ready to print",
 			"problems": problemMessages(problems),
@@ -132,14 +162,20 @@ func (ws *WebServer) gatewayHeldReleaseHandler(c *gin.Context) {
 	uploader, err := ws.bridge.UploaderFor(entry.PrinterID, config)
 	if err != nil {
 		ws.gateway.held.put(entry.ID, entry.PrinterID, entry.Job, entry.Problems)
+		finish(GatewayStatusHeld, err.Error())
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
 	if err := uploader.UploadGcode(entry.Job.Filename, entry.Job.Content, entry.Job.StartPrint); err != nil {
 		ws.gateway.held.put(entry.ID, entry.PrinterID, entry.Job, entry.Problems)
+		finish(GatewayStatusHeld, "the printer refused the file: "+err.Error())
 		c.JSON(http.StatusBadGateway, gin.H{"error": "the printer refused the file: " + err.Error()})
 		return
 	}
+
+	log.Printf("🚪 [Gateway] released %s to %s — %s",
+		entry.Job.Filename, config.Name, ev.Checked)
+	finish(GatewayStatusSent, "released after a spool fix")
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":   "sent",
@@ -147,6 +183,36 @@ func (ws *WebServer) gatewayHeldReleaseHandler(c *gin.Context) {
 		"filename": entry.Job.Filename,
 		"started":  entry.Job.StartPrint,
 	})
+}
+
+// gatewayActivityHandler lists recent gateway decisions, newest first.
+func (ws *WebServer) gatewayActivityHandler(c *gin.Context) {
+	limit := 25
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	events, err := ws.bridge.RecentGatewayEvents(limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if events == nil {
+		events = []GatewayEvent{}
+	}
+	c.JSON(http.StatusOK, events)
+}
+
+// gatewayStatsHandler returns the running tally — how much went through, and
+// how much was stopped before it wasted anything.
+func (ws *WebServer) gatewayStatsHandler(c *gin.Context) {
+	stats, err := ws.bridge.GatewayEventStats()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, stats)
 }
 
 // gatewayHeldCancelHandler drops a held job.

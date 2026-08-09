@@ -122,15 +122,19 @@ func (b *FilamentBridge) PrinterByGatewayKey(key string) (string, PrinterConfig,
 // All problems are collected rather than returning at the first: someone with a
 // two-toolhead printer should learn about both spools in one message, not
 // discover the second only after fixing the first.
-func (b *FilamentBridge) EvaluateJob(printerID string, config PrinterConfig, job *GatewayJob) ([]GatewayProblem, error) {
+// It also returns what it compared, per tool. The evaluation used to hand back
+// only its complaints, so a clean pass produced an empty slice and there was
+// nothing to record or show — the check that mattered most left no evidence it
+// had happened. The checks are returned whether or not anything was wrong.
+func (b *FilamentBridge) EvaluateJob(printerID string, config PrinterConfig, job *GatewayJob) ([]GatewayProblem, []GatewayCheck, error) {
 	spoolByTool, err := b.assignedSpools(printerID, config.Name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	spools, err := b.spoolman.GetAllSpools()
 	if err != nil {
-		return nil, fmt.Errorf("could not reach Spoolman: %w", err)
+		return nil, nil, fmt.Errorf("could not reach Spoolman: %w", err)
 	}
 	byID := make(map[int]SpoolmanSpool, len(spools))
 	for _, s := range spools {
@@ -138,6 +142,7 @@ func (b *FilamentBridge) EvaluateJob(printerID string, config PrinterConfig, job
 	}
 
 	var problems []GatewayProblem
+	var checks []GatewayCheck
 	for tool, required := range job.RequiredByTool {
 		toolLabel := fmt.Sprintf("T%d", tool)
 		if config.Toolheads <= 1 {
@@ -145,17 +150,26 @@ func (b *FilamentBridge) EvaluateJob(printerID string, config PrinterConfig, job
 			toolLabel = "this printer"
 		}
 
+		check := GatewayCheck{
+			Tool:          tool,
+			Material:      job.Material,
+			GramsRequired: required.Grams,
+		}
+
 		spoolID, assigned := spoolByTool[tool]
 		if !assigned || spoolID <= 0 {
+			checks = append(checks, check)
 			problems = append(problems, GatewayProblem{
 				Kind:    GatewayProblemSpool,
 				Message: fmt.Sprintf("%s has no spool assigned, and the job needs %.0f g.", toolLabel, required.Grams),
 			})
 			continue
 		}
+		check.SpoolID = spoolID
 
 		spool, found := byID[spoolID]
 		if !found {
+			checks = append(checks, check)
 			// Assigned to something Spoolman no longer knows about. Fixable by
 			// reassigning, so it counts as a spool problem.
 			problems = append(problems, GatewayProblem{
@@ -165,11 +179,16 @@ func (b *FilamentBridge) EvaluateJob(printerID string, config PrinterConfig, job
 			continue
 		}
 
+		check.SpoolName = spool.Name
+		check.SpoolMaterial = spool.Filament.Material
+		check.GramsRemaining = spool.RemainingWeight
+		checks = append(checks, check)
+
 		problems = append(problems, materialProblem(toolLabel, job.Material, spool)...)
 		problems = append(problems, quantityProblem(toolLabel, required, spool)...)
 	}
 
-	return problems, nil
+	return problems, checks, nil
 }
 
 // materialProblem catches the mismatch that motivated this feature: a job

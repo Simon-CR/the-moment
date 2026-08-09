@@ -27,6 +27,17 @@ function loadGatewaySettings() {
 
     loadGatewayKeys();
     loadHeldJobs();
+    loadGatewayActivity();
+
+    // A 2 MB file over a printer's own wireless takes the better part of a
+    // minute, so an in-flight job needs refreshing to be worth showing at all.
+    if (!window.__gatewayActivityTimer) {
+        window.__gatewayActivityTimer = setInterval(() => {
+            if (document.getElementById('gatewayActivity')) {
+                loadGatewayActivity();
+            }
+        }, 5000);
+    }
 }
 
 function gwSetValue(id, value) {
@@ -143,6 +154,97 @@ function copyGatewayKey(key) {
     navigator.clipboard.writeText(key)
         .then(() => showToast('Key copied', 'success'))
         .catch(() => showToast('Could not copy — select and copy it manually', 'error'));
+}
+
+// ── Activity ────────────────────────────────────────────────────────────────
+//
+// Successes as well as refusals. A job that passed was previously forwarded and
+// released with nothing said, so the check the gateway exists to perform was
+// the one thing that never reported itself.
+
+function loadGatewayActivity() {
+    const wrap = document.getElementById('gatewayActivity');
+    if (!wrap) return;
+
+    Promise.all([
+        fetch('/api/gateway/activity?limit=25').then(r => r.ok ? r.json() : []),
+        fetch('/api/gateway/stats').then(r => r.ok ? r.json() : null)
+    ]).then(([events, stats]) => {
+        renderGatewayStats(stats);
+        renderGatewayActivity(wrap, Array.isArray(events) ? events : []);
+    }).catch(() => {
+        wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+            'Could not load recent activity.</div>';
+    });
+}
+
+function renderGatewayStats(stats) {
+    const el = document.getElementById('gatewayStats');
+    if (!el) return;
+    if (!stats || (!stats.sent && !stats.refused && !stats.held && !stats.in_flight)) {
+        el.innerHTML = '<span style="color:var(--text-secondary);">Nothing has been sent through the gateway yet.</span>';
+        return;
+    }
+    const grams = n => (n >= 1000 ? (n / 1000).toFixed(2) + ' kg' : Math.round(n) + ' g');
+    let html = '<strong>' + stats.sent + '</strong> sent';
+    if (stats.sent) html += ' <span style="color:var(--text-secondary);">(' + grams(stats.grams_sent) + ')</span>';
+    if (stats.refused) html += ' · <strong>' + stats.refused + '</strong> refused';
+    if (stats.held) html += ' · <strong>' + stats.held + '</strong> held';
+    if (stats.refused || stats.held) {
+        html += ' <span style="color:var(--text-secondary);">(' + grams(stats.grams_stopped) + ' not started)</span>';
+    }
+    if (stats.in_flight) html += ' · <strong>' + stats.in_flight + '</strong> in progress';
+    el.innerHTML = html;
+}
+
+function gwStatusBadge(status) {
+    const map = {
+        sent:        ['✓ sent',      '#2e7d32'],
+        held:        ['⏸ held',      '#ef6c00'],
+        refused:     ['✕ refused',   '#c62828'],
+        in_flight:   ['… receiving', '#1565c0'],
+        interrupted: ['⚠ interrupted', '#6d4c41']
+    };
+    const [label, colour] = map[status] || [status, 'var(--text-secondary)'];
+    return '<span style="color:' + colour + '; font-weight:600; white-space:nowrap;">' +
+        gwEscapeHtml(label) + '</span>';
+}
+
+function renderGatewayActivity(wrap, events) {
+    if (events.length === 0) {
+        wrap.innerHTML = '<div style="color:var(--text-secondary); font-size:0.9em;">' +
+            'No jobs have come through the gateway yet.</div>';
+        return;
+    }
+
+    let html = '<table style="width:100%; border-collapse:collapse; font-size:0.87em;">' +
+        '<thead><tr>' +
+        '<th style="text-align:left; padding:6px 8px;">When</th>' +
+        '<th style="text-align:left; padding:6px 8px;">File</th>' +
+        '<th style="text-align:left; padding:6px 8px;">Printer</th>' +
+        '<th style="text-align:left; padding:6px 8px;">Checked</th>' +
+        '<th style="text-align:left; padding:6px 8px;">Result</th>' +
+        '</tr></thead><tbody>';
+
+    events.forEach(e => {
+        const when = new Date(e.started_at).toLocaleTimeString();
+        // The check is the point of the whole feature, so it gets a column of
+        // its own rather than being buried in a tooltip.
+        const checked = e.checked || '<span style="color:var(--text-secondary);">—</span>';
+        const detail = e.detail
+            ? '<div style="color:var(--text-secondary); font-size:0.92em;">' +
+              gwEscapeHtml(e.detail) + '</div>'
+            : '';
+        html += '<tr style="border-top:1px solid var(--surface-border); vertical-align:top;">' +
+            '<td style="padding:6px 8px; white-space:nowrap;">' + gwEscapeHtml(when) + '</td>' +
+            '<td style="padding:6px 8px; word-break:break-all;">' + gwEscapeHtml(e.filename || '—') + '</td>' +
+            '<td style="padding:6px 8px;">' + gwEscapeHtml(e.printer_name || '') + '</td>' +
+            '<td style="padding:6px 8px;">' + (e.checked ? gwEscapeHtml(e.checked) : checked) + '</td>' +
+            '<td style="padding:6px 8px;">' + gwStatusBadge(e.status) + detail + '</td>' +
+            '</tr>';
+    });
+
+    wrap.innerHTML = html + '</tbody></table>';
 }
 
 // regenerateGatewayKey issues a new key for one printer.

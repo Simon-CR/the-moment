@@ -52,63 +52,112 @@ func (g *GatewayServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Recorded from here on, so the dashboard can show that something arrived
+	// and is being worked on. Started before the body is read: a multi-megabyte
+	// file over a printer's own wireless takes the better part of a minute, and
+	// silence for that long looks like nothing happened.
+	ev := &GatewayEvent{
+		PrinterID:   printerID,
+		PrinterName: config.Name,
+		SizeBytes:   int(r.ContentLength),
+	}
+	if err := g.deps.BeginGatewayEvent(ev); err != nil {
+		// Never fail a job because bookkeeping failed. A print that could have
+		// run must not be refused over a log write.
+		log.Printf("🚪 [Gateway] could not record the incoming job: %v", err)
+	}
+
 	// --- read and parse the file ----------------------------------------
 	job, err := parseGatewayUpload(r)
 	if err != nil {
 		log.Printf("🚪 [Gateway] rejected upload for %s: %v", config.Name, err)
+		g.finish(ev, GatewayStatusRefused, fmt.Sprintf("unreadable upload: %v", err))
 		g.refuse(w, fmt.Sprintf("could not read the uploaded file: %v", err))
 		return
 	}
+	ev.Filename = job.Filename
+	ev.Material = job.Material
+	ev.SizeBytes = len(job.Content)
 
 	if len(job.RequiredByTool) == 0 {
 		// Refusing here is the safe choice. Letting it through would mean
 		// forwarding a job the gateway could not check, which defeats the only
 		// reason the gateway is in the path at all.
+		g.finish(ev, GatewayStatusRefused, "no filament data in the file")
 		g.refuse(w,
 			fmt.Sprintf("no filament data found in %s.", job.Filename),
 			"The Moment cannot tell whether there is enough filament, so the job was not sent.",
 			"Re-slice with filament estimates enabled, or send to the printer directly.")
 		return
 	}
+	for _, usage := range job.RequiredByTool {
+		ev.GramsRequired += usage.Grams
+	}
 
 	// --- evaluate --------------------------------------------------------
-	problems, err := g.deps.EvaluateJob(printerID, config, job)
+	problems, checks, err := g.deps.EvaluateJob(printerID, config, job)
 	if err != nil {
 		log.Printf("🚪 [Gateway] could not evaluate job for %s: %v", config.Name, err)
+		g.finish(ev, GatewayStatusRefused, fmt.Sprintf("check failed: %v", err))
 		g.refuse(w, fmt.Sprintf("could not check filament for %s: %v", config.Name, err))
 		return
 	}
+	ev.Checked = SummariseChecks(checks)
 
 	if len(problems) == 0 {
-		g.forward(w, printerID, config, job)
+		// The passing case gets a line of its own. Previously every refusal was
+		// logged and a pass was silent, so the check that mattered most left no
+		// evidence it had run.
+		log.Printf("🚪 [Gateway] %s passed for %s — %s",
+			job.Filename, config.Name, ev.Checked)
+		g.forward(w, printerID, config, job, ev)
 		return
 	}
 
 	// --- refuse, or hold for a fixable problem ---------------------------
 	if g.shouldHold(problems) {
+		g.finish(ev, GatewayStatusHeld, strings.Join(problemMessages(problems), "; "))
 		g.hold(w, printerID, config, job, problems)
 		return
 	}
 
+	g.finish(ev, GatewayStatusRefused, strings.Join(problemMessages(problems), "; "))
 	lines := append([]string{fmt.Sprintf("%s cannot run this job:", config.Name)}, problemMessages(problems)...)
 	g.refuse(w, lines...)
 }
 
+// finish stores the outcome, and never lets a bookkeeping failure surface to
+// the caller — the job's fate has already been decided by this point.
+func (g *GatewayServer) finish(ev *GatewayEvent, status, detail string) {
+	ev.Status = status
+	ev.Detail = detail
+	if err := g.deps.FinishGatewayEvent(ev); err != nil {
+		log.Printf("🚪 [Gateway] could not record the outcome for %s: %v", ev.Filename, err)
+	}
+}
+
 // forward pushes an approved job to the printer.
-func (g *GatewayServer) forward(w http.ResponseWriter, printerID string, config PrinterConfig, job *GatewayJob) {
+func (g *GatewayServer) forward(w http.ResponseWriter, printerID string, config PrinterConfig, job *GatewayJob, ev *GatewayEvent) {
 	uploader, err := g.deps.UploaderFor(printerID, config)
 	if err != nil {
+		g.finish(ev, GatewayStatusRefused, err.Error())
 		g.refuse(w, fmt.Sprintf("cannot send to %s: %v", config.Name, err))
 		return
 	}
 
 	if err := uploader.UploadGcode(job.Filename, job.Content, job.StartPrint); err != nil {
 		log.Printf("🚪 [Gateway] forwarding %s to %s failed: %v", job.Filename, config.Name, err)
+		g.finish(ev, GatewayStatusRefused, fmt.Sprintf("printer refused it: %v", err))
 		g.refuse(w, fmt.Sprintf("%s refused the file: %v", config.Name, err))
 		return
 	}
 
 	log.Printf("🚪 [Gateway] sent %s to %s (start=%v)", job.Filename, config.Name, job.StartPrint)
+	detail := "sent to the printer"
+	if job.StartPrint {
+		detail = "sent, printing started"
+	}
+	g.finish(ev, GatewayStatusSent, detail)
 	g.accept(w, job.Filename)
 }
 
