@@ -6,4 +6,9 @@ package main
 
 // AppVersion is the single source of truth for The Moment's version.
 // Bump this value when releasing; all other references (API, UI, ping) pick it up automatically.
-const AppVersion = "1.1.1"
+//
+// The -beta suffix marks this as a FORK build (Simon-CR/the-moment), not an
+// upstream release. It carries the print-gateway work, which upstream does not
+// have — so a running instance reporting this version is deliberately
+// distinguishable from a stock 1.1.1.
+const AppVersion = "1.2.0-beta.1"
